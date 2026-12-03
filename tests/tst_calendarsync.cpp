@@ -492,12 +492,13 @@ private Q_SLOTS:
         QCOMPARE(uid, QStringLiteral("sugo-7-1700000000000@io.github.mineraleyt.sugo"));
         QCOMPARE(CalendarSync::uidFor(r), uid); // stable
 
-        const QByteArray ics = CalendarSync::buildIcs(r, false, uid, stamp);
+        const QByteArray ics = CalendarSync::buildIcs(r, false, uid, stamp, QTimeZone::UTC);
         QVERIFY(ics.startsWith("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Sugo//EN\r\n"));
         QVERIFY(ics.endsWith("END:VEVENT\r\nEND:VCALENDAR\r\n"));
         QVERIFY(ics.contains("UID:sugo-7-1700000000000@io.github.mineraleyt.sugo\r\n"));
         QVERIFY(ics.contains("DTSTAMP:20231114T221500Z\r\n"));
         QVERIFY(ics.contains("DTSTART:20231114T221320Z\r\n"));
+        QVERIFY(!ics.contains("VTIMEZONE"));
         QVERIFY(ics.contains("DTEND:20231114T223820Z\r\n"));
         QVERIFY(ics.contains("SUMMARY:Deep work\r\n"));
         QVERIFY(ics.contains("CATEGORIES:Study\r\n"));
@@ -505,20 +506,82 @@ private Q_SLOTS:
         QVERIFY(ics.contains("TRANSP:OPAQUE\r\n"));
         QVERIFY(!ics.contains("DESCRIPTION"));
         QVERIFY(!ics.contains("a;b"));
-        QCOMPARE(CalendarSync::buildIcs(r, false, uid, stamp), ics);
+        QCOMPARE(CalendarSync::buildIcs(r, false, uid, stamp, QTimeZone::UTC), ics);
         // No bare line feeds.
         QByteArray stripped = ics;
         stripped.replace("\r\n", "");
         QVERIFY(!stripped.contains('\n') && !stripped.contains('\r'));
 
-        const QByteArray withNote = CalendarSync::buildIcs(r, true, uid, stamp);
+        const QByteArray withNote = CalendarSync::buildIcs(r, true, uid, stamp, QTimeZone::UTC);
         QVERIFY2(withNote.contains("DESCRIPTION:a\\;b\\,c\\\\d\\nline2\r\n"), withNote.constData());
 
         r.presetName.clear();
         r.category.clear();
-        const QByteArray fallback = CalendarSync::buildIcs(r, true, uid, stamp);
+        const QByteArray fallback = CalendarSync::buildIcs(r, true, uid, stamp, QTimeZone::UTC);
         QVERIFY(fallback.contains("SUMMARY:Focus session\r\n"));
         QVERIFY(!fallback.contains("CATEGORIES"));
+    }
+
+    void icsLocalZone()
+    {
+        // Times in the computer's zone, so calendars show one time and not "16:22 (15:22 GMT)".
+        const QTimeZone rome(QByteArrayLiteral("Europe/Rome"));
+        if (!rome.isValid()) {
+            QSKIP("no time zone data");
+        }
+        const SessionRecord r = record();
+        const QDateTime stamp = QDateTime::fromMSecsSinceEpoch(1700000100000, QTimeZone::UTC);
+        const QByteArray ics = CalendarSync::buildIcs(r, false, CalendarSync::uidFor(r), stamp, rome);
+        QVERIFY2(ics.contains("DTSTART;TZID=Europe/Rome:20231114T231320\r\n"), ics.constData());
+        QVERIFY(ics.contains("DTEND;TZID=Europe/Rome:20231114T233820\r\n"));
+        QVERIFY(ics.contains("DTSTAMP:20231114T221500Z\r\n")); // always UTC
+        // The VTIMEZONE comes before the event, with the rule in force and the next changes.
+        const qsizetype zoneAt = ics.indexOf("BEGIN:VTIMEZONE\r\nTZID:Europe/Rome\r\n");
+        QVERIFY(zoneAt > 0);
+        QVERIFY(zoneAt < ics.indexOf("BEGIN:VEVENT"));
+        QVERIFY(ics.contains("BEGIN:STANDARD\r\nDTSTART:20231029T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n"));
+        QVERIFY(ics.contains("BEGIN:DAYLIGHT\r\nDTSTART:20240331T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n"));
+        QVERIFY(ics.contains("END:VTIMEZONE\r\n"));
+        QCOMPARE(ics.count("BEGIN:VTIMEZONE"), 1);
+        QCOMPARE(ics.count("BEGIN:STANDARD"), ics.count("END:STANDARD"));
+        QCOMPARE(ics.count("BEGIN:DAYLIGHT"), ics.count("END:DAYLIGHT"));
+    }
+
+    void icsRepeatedHourIsWrittenInUtc()
+    {
+        const QTimeZone rome(QByteArrayLiteral("Europe/Rome"));
+        if (!rome.isValid()) {
+            QSKIP("no time zone data");
+        }
+        // 29 October 2023: 02:30 happens twice in Rome. The first one can be written as local
+        // time (a reader takes the first), the second only in UTC.
+        SessionRecord r = record();
+        r.startedAtMs = QDateTime(QDate(2023, 10, 29), QTime(0, 30), QTimeZone::UTC).toMSecsSinceEpoch();
+        r.endedAtMs = QDateTime(QDate(2023, 10, 29), QTime(1, 30), QTimeZone::UTC).toMSecsSinceEpoch();
+        const QByteArray ics = CalendarSync::buildIcs(r, false, CalendarSync::uidFor(r), QDateTime::currentDateTimeUtc(), rome);
+        QVERIFY2(ics.contains("DTSTART;TZID=Europe/Rome:20231029T023000\r\n"), ics.constData());
+        QVERIFY(ics.contains("DTEND:20231029T013000Z\r\n"));
+        QVERIFY(ics.contains("BEGIN:VTIMEZONE"));
+    }
+
+    void icsUtcZones_data()
+    {
+        QTest::addColumn<QTimeZone>("zone");
+        QTest::newRow("utc") << QTimeZone(QTimeZone::UTC);
+        QTest::newRow("Etc/UTC") << QTimeZone(QByteArrayLiteral("Etc/UTC"));
+        QTest::newRow("fixed offset") << QTimeZone(3600);
+        QTest::newRow("invalid") << QTimeZone();
+    }
+
+    void icsUtcZones()
+    {
+        QFETCH(QTimeZone, zone);
+        const SessionRecord r = record();
+        const QByteArray ics = CalendarSync::buildIcs(r, false, CalendarSync::uidFor(r), QDateTime::currentDateTimeUtc(), zone);
+        QVERIFY2(ics.contains("DTSTART:20231114T221320Z\r\n"), ics.constData());
+        QVERIFY(ics.contains("DTEND:20231114T223820Z\r\n"));
+        QVERIFY(!ics.contains("TZID"));
+        QVERIFY(!ics.contains("VTIMEZONE"));
     }
 
     void icsEscapeText()
