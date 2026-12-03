@@ -128,17 +128,34 @@ QQC2.Page {
         return total >= 60 ? i18nc("hours and minutes", "%1h %2m", Math.floor(total / 60), total % 60)
                            : i18nc("minutes", "%1 min", total);
     }
-    /// Left under the track: the set when idle ("4 rounds · 2h 10m"), the round while it runs.
-    /// Without a long break there are no rounds to count: the phase's name.
-    readonly property string roundText: {
-        const cycles = TimerEngine.cyclesBeforeLong;
-        if (cycles <= 0) {
-            return segments[currentSegment] ? segments[currentSegment].label : "";
-        }
-        return isIdle && TimerEngine.completedCycles === 0 && isWorkPhase
-            ? i18ncp("the rounds of work in a set, the duration of the set", "%1 round · %2", "%1 rounds · %2", cycles, setDuration)
-            : i18nc("the round of work in a set", "Round %1 of %2", round, cycles);
+    /// Next to the phase, above the clock: the round of the set ("2 of 4"). Without a long break
+    /// there are no rounds to count: nothing.
+    readonly property string roundText: TimerEngine.cyclesBeforeLong > 0
+        ? i18nc("the round of work in a set: this one of all", "%1 of %2", round, TimerEngine.cyclesBeforeLong)
+        : ""
+
+    /// The time of day, refreshed often enough for a clock that shows minutes.
+    property date now: new Date()
+    Timer {
+        interval: 10000
+        running: page.visible
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: page.now = new Date()
     }
+    /// When the set ends: what is left of this phase, then the phases after it.
+    readonly property string setEndTime: {
+        let seconds = TimerEngine.remainingSeconds;
+        for (let i = currentSegment + 1; i < segments.length; ++i) {
+            seconds += segments[i].seconds;
+        }
+        return new Date(now.getTime() + seconds * 1000).toLocaleTimeString(Qt.locale(), Locale.ShortFormat);
+    }
+    /// Under the track: how long the set lasts and when it would end if started now; while it
+    /// runs, when it ends.
+    readonly property string setEndText: isIdle && TimerEngine.completedCycles === 0 && isWorkPhase
+        ? i18nc("the duration of a set, the time of day it would end", "%1 · ends at %2", setDuration, setEndTime)
+        : i18nc("the time of day the set ends", "Set ends at %1", setEndTime)
 
     // Above the controls: the time, centred in the room they leave.
     Item {
@@ -211,7 +228,9 @@ QQC2.Page {
             Layout.maximumWidth: page.trackWidth
             spacing: Theme.spaceSm + Theme.hairline
             Accessible.role: Accessible.StaticText
-            Accessible.name: page.phaseText
+            Accessible.name: page.roundText.length > 0
+                             ? i18nc("the phase, the round of the set", "%1, round %2", page.phaseText, page.roundText)
+                             : page.phaseText
 
             Rectangle {
                 visible: !page.isIdle
@@ -230,13 +249,23 @@ QQC2.Page {
             }
             Text {
                 // A long category is cut: the line is never wider than the track below.
-                Layout.maximumWidth: Math.max(0, page.trackWidth - Theme.phaseDot - parent.spacing)
+                Layout.maximumWidth: Math.max(0, page.trackWidth - Theme.phaseDot - parent.spacing
+                                                 - (roundLabel.visible ? roundLabel.implicitWidth + parent.spacing : 0))
                 elide: Text.ElideRight
                 text: page.phaseText
                 color: page.phaseColor
                 Behavior on color { ColorAnimation { duration: Theme.durationLong } }
                 font.pixelSize: Theme.fontBody
                 font.weight: Font.Medium
+            }
+            Text {
+                id: roundLabel
+                objectName: "cycleRoundText"
+                visible: page.roundText.length > 0
+                text: i18nc("separator before the round of the set", "· %1", page.roundText)
+                color: Theme.subtle
+                font.pixelSize: Theme.fontBody
+                font.features: { "tnum": 1 }
             }
         }
 
@@ -357,23 +386,15 @@ QQC2.Page {
                 }
             }
 
-            RowLayout {
+            Text {
+                objectName: "setEndText"
                 Layout.fillWidth: true
-                spacing: Theme.spaceLg
-                Text {
-                    objectName: "cycleRoundText"
-                    Layout.fillWidth: true
-                    text: page.roundText
-                    elide: Text.ElideRight
-                    color: Theme.muted
-                    font.pixelSize: Theme.fontCaption
-                }
-                Text {
-                    readonly property var next: page.segments[(page.currentSegment + 1) % page.segments.length]
-                    text: next ? i18nc("the phase after this one, its minutes", "Next: %1 · %2 min", next.label, Math.round(next.seconds / 60)) : ""
-                    color: Theme.subtle
-                    font.pixelSize: Theme.fontCaption
-                }
+                horizontalAlignment: Text.AlignHCenter
+                text: page.setEndText
+                elide: Text.ElideRight
+                color: Theme.subtle
+                font.pixelSize: Theme.fontCaption
+                font.features: { "tnum": 1 }
             }
         }
     }
