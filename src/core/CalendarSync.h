@@ -11,6 +11,7 @@
 #include <QPointer>
 #include <QSet>
 #include <QString>
+#include <QTimeZone>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantList>
@@ -128,9 +129,12 @@ public:
     /// Folds a content line at 75 octets with CRLF + space, never inside a UTF-8 sequence.
     /// The result ends with CRLF.
     static QByteArray foldLine(const QString &line);
-    /// The complete VCALENDAR document (CRLF line ends).
+    /// The complete VCALENDAR document (CRLF line ends). Start and end are written in `zone`
+    /// (TZID plus its VTIMEZONE) so calendars show them as local times; in UTC ("...Z") when the
+    /// zone is UTC or has no name a calendar knows.
     static QByteArray buildIcs(const SessionRecord &record, bool includeNote, const QString &uid,
-                               const QDateTime &stamp = QDateTime::currentDateTimeUtc());
+                               const QDateTime &stamp = QDateTime::currentDateTimeUtc(),
+                               const QTimeZone &zone = QTimeZone::systemTimeZone());
     /// Trims and validates a user-entered address; strips trailing slashes. Empty input gives an
     /// empty string and no error. On failure returns an empty string and sets `error`.
     static QString normalizeUrl(const QString &input, QString *error);

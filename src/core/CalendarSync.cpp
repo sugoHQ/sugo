@@ -23,6 +23,7 @@
 #include <QXmlStreamReader>
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace
 {
@@ -139,6 +140,93 @@ QString lastSegment(const QString &url)
 QString formatUtc(qint64 ms)
 {
     return QDateTime::fromMSecsSinceEpoch(ms, QTimeZone::UTC).toString(QStringLiteral("yyyyMMdd'T'HHmmss'Z'"));
+}
+
+// The zone the event's times are written in, or an empty id for UTC ("...Z"). Calendars show an
+// event written in UTC with a second time in brackets ("16:22 (15:22 GMT)"), as for an event
+// made in another zone, so the times go in the zone of the computer unless it is UTC itself.
+QByteArray eventZoneId(const QTimeZone &zone)
+{
+    if (!zone.isValid()) {
+        return QByteArray();
+    }
+    const QByteArray id = zone.id();
+    static const QList<QByteArray> utcNames = {"UTC", "GMT", "Etc/UTC", "Etc/GMT", "Etc/UCT", "Etc/Universal", "Etc/Zulu",
+                                               "UCT", "Universal", "Zulu"};
+    // Ids made up by Qt for a fixed offset ("UTC+01:00") are no zone a calendar knows.
+    if (id.isEmpty() || utcNames.contains(id) || id.startsWith("UTC")) {
+        return QByteArray();
+    }
+    return id;
+}
+
+QString formatOffset(int seconds)
+{
+    const QChar sign = seconds < 0 ? QLatin1Char('-') : QLatin1Char('+');
+    const int abs = std::abs(seconds);
+    QString out = sign + QStringLiteral("%1%2").arg(abs / 3600, 2, 10, QLatin1Char('0')).arg(abs / 60 % 60, 2, 10, QLatin1Char('0'));
+    if (abs % 60 != 0) {
+        out += QStringLiteral("%1").arg(abs % 60, 2, 10, QLatin1Char('0'));
+    }
+    return out;
+}
+
+// "DTSTART;TZID=Europe/Rome:20231114T231320", or the UTC form when the local time is not one
+// instant (the hour repeated when the clocks go back), which a reader would take as the first.
+QString formatDateTime(const QString &property, qint64 ms, const QTimeZone &zone, const QByteArray &zoneId)
+{
+    if (zoneId.isEmpty()) {
+        return property + QLatin1Char(':') + formatUtc(ms);
+    }
+    const QDateTime local = QDateTime::fromMSecsSinceEpoch(ms, zone);
+    const QDateTime readBack(local.date(), local.time(), zone, QDateTime::TransitionResolution::PreferBefore);
+    if (readBack.toSecsSinceEpoch() != local.toSecsSinceEpoch()) {
+        return property + QLatin1Char(':') + formatUtc(ms);
+    }
+    return property + QStringLiteral(";TZID=") + QString::fromUtf8(zoneId) + QLatin1Char(':')
+        + local.toString(QStringLiteral("yyyyMMdd'T'HHmmss"));
+}
+
+// The VTIMEZONE that RFC 5545 asks for each TZID: the rule in force at the start of the event
+// and every change of the clocks in the year after it, each as an observance of its own.
+QStringList timeZoneLines(const QTimeZone &zone, const QByteArray &zoneId, qint64 startMs)
+{
+    QStringList lines;
+    lines << QStringLiteral("BEGIN:VTIMEZONE") << QStringLiteral("TZID:") + QString::fromUtf8(zoneId);
+    const QDateTime start = QDateTime::fromMSecsSinceEpoch(startMs, QTimeZone::UTC);
+    QList<QTimeZone::OffsetData> changes;
+    if (zone.hasTransitions()) {
+        const QTimeZone::OffsetData before = zone.previousTransition(start.addMSecs(1));
+        if (before.atUtc.isValid()) {
+            changes << before;
+        }
+        for (const QTimeZone::OffsetData &next : zone.transitions(start.addMSecs(1), start.addDays(366))) {
+            changes << next;
+        }
+    }
+    if (changes.isEmpty()) {
+        // No known changes: one observance with the offset of the event's day.
+        const int offset = zone.offsetFromUtc(start);
+        lines << QStringLiteral("BEGIN:STANDARD") << QStringLiteral("DTSTART:19700101T000000")
+              << QStringLiteral("TZOFFSETFROM:") + formatOffset(offset) << QStringLiteral("TZOFFSETTO:") + formatOffset(offset)
+              << QStringLiteral("END:STANDARD");
+    }
+    for (const QTimeZone::OffsetData &change : std::as_const(changes)) {
+        const int from = zone.offsetFromUtc(change.atUtc.addSecs(-1));
+        const QString kind = change.daylightTimeOffset != 0 ? QStringLiteral("DAYLIGHT") : QStringLiteral("STANDARD");
+        // The onset is written in the local time in force before it.
+        const QDateTime onset = change.atUtc.toUTC().addSecs(from);
+        lines << QStringLiteral("BEGIN:") + kind
+              << QStringLiteral("DTSTART:") + onset.toString(QStringLiteral("yyyyMMdd'T'HHmmss"))
+              << QStringLiteral("TZOFFSETFROM:") + formatOffset(from)
+              << QStringLiteral("TZOFFSETTO:") + formatOffset(change.offsetFromUtc);
+        if (!change.abbreviation.isEmpty()) {
+            lines << QStringLiteral("TZNAME:") + CalendarSync::escapeText(change.abbreviation);
+        }
+        lines << QStringLiteral("END:") + kind;
+    }
+    lines << QStringLiteral("END:VTIMEZONE");
+    return lines;
 }
 
 bool isSuccess(int http)
@@ -284,7 +372,8 @@ QByteArray CalendarSync::foldLine(const QString &line)
     return out;
 }
 
-QByteArray CalendarSync::buildIcs(const SessionRecord &record, bool includeNote, const QString &uid, const QDateTime &stamp)
+QByteArray CalendarSync::buildIcs(const SessionRecord &record, bool includeNote, const QString &uid, const QDateTime &stamp,
+                                  const QTimeZone &zone)
 {
     const qint64 start = record.startedAtMs;
     qint64 end = record.endedAtMs;
@@ -293,12 +382,18 @@ QByteArray CalendarSync::buildIcs(const SessionRecord &record, bool includeNote,
     }
     const QString summary = record.presetName.trimmed().isEmpty() ? i18n("Focus session") : record.presetName.trimmed();
 
+    const QByteArray zoneId = eventZoneId(zone);
+    const QString dtStart = formatDateTime(QStringLiteral("DTSTART"), start, zone, zoneId);
+    const QString dtEnd = formatDateTime(QStringLiteral("DTEND"), end, zone, zoneId);
+
     QStringList lines;
     lines << QStringLiteral("BEGIN:VCALENDAR") << QStringLiteral("VERSION:2.0") << QStringLiteral("PRODID:-//Sugo//EN")
-          << QStringLiteral("CALSCALE:GREGORIAN") << QStringLiteral("BEGIN:VEVENT")
-          << QStringLiteral("UID:") + escapeText(uid)
-          << QStringLiteral("DTSTAMP:") + formatUtc(stamp.toMSecsSinceEpoch())
-          << QStringLiteral("DTSTART:") + formatUtc(start) << QStringLiteral("DTEND:") + formatUtc(end)
+          << QStringLiteral("CALSCALE:GREGORIAN");
+    if (dtStart.contains(QStringLiteral(";TZID=")) || dtEnd.contains(QStringLiteral(";TZID="))) {
+        lines << timeZoneLines(zone, zoneId, start);
+    }
+    lines << QStringLiteral("BEGIN:VEVENT") << QStringLiteral("UID:") + escapeText(uid)
+          << QStringLiteral("DTSTAMP:") + formatUtc(stamp.toMSecsSinceEpoch()) << dtStart << dtEnd
           << QStringLiteral("SUMMARY:") + escapeText(summary);
     if (!record.category.trimmed().isEmpty()) {
         lines << QStringLiteral("CATEGORIES:") + escapeText(record.category.trimmed());
@@ -1788,9 +1883,9 @@ void CalendarSync::discover(std::function<void(bool)> done)
 
     // Nextcloud names its DAV folders after the user id, which is not always the login name (an
     // e-mail address, an LDAP login): the server says where the calendars are. A server that
-    // does not say, or does not let this account ask (403), gets the usual place of the login
-    // name's calendars (discoveryUrl()); one that refuses the login or cannot be reached is not
-    // asked again.
+    // does not say, or does not let this account ask (403 to the root or to the principal), gets
+    // the usual place of the login name's calendars (discoveryUrl()); one that refuses the login
+    // or cannot be reached is not asked again.
     const auto abandon = [this, done]() {
         --m_busy;
         refreshIdleStatus();
@@ -1825,7 +1920,15 @@ void CalendarSync::discover(std::function<void(bool)> done)
                     }
                     listCalendars(home.isEmpty() ? url : home, stale, done);
                 },
-                failed);
+                [url, stale, done, failed, this](const Result &r) {
+                    // A 403 to the principal is, as one to the root, the server keeping it from
+                    // this account, not a refused login.
+                    if (r.http == 403 && !stale()) {
+                        listCalendars(url, stale, done);
+                        return;
+                    }
+                    failed(r);
+                });
         },
         [url, stale, done, failed, this](const Result &r) {
             // A 403 to the root is the server keeping it from this account (an ACL, a proxy
