@@ -527,7 +527,7 @@ QQC2.Page {
         }
     }
 
-    // The controls, and under them what today brought.
+    // The controls.
     ColumnLayout {
         id: dock
         anchors.horizontalCenter: parent.horizontalCenter
@@ -542,38 +542,5 @@ QQC2.Page {
             app: applicationWindow()
             compact: page.compact
         }
-
-        // Today: the work sessions finished, the time focused and the streak (not in a narrow window).
-        Row {
-            id: todayLine
-            objectName: "todayLine"
-            Layout.alignment: Qt.AlignHCenter
-            spacing: Theme.spaceXl
-            // The figures in the text colour, the words around them muted.
-            function emphasized(text: string): string {
-                return text.replace(/<b>/g, '<b><font color="' + Theme.foreground + '">').replace(/<\/b>/g, '</font></b>');
-            }
-
-            TodayText {
-                text: todayLine.emphasized(i18ncp("the focus page's line about today: work sessions finished",
-                                                  "Today <b>%1 session</b>", "Today <b>%1 sessions</b>",
-                                                  StatsModel.todayCompletedSessions))
-            }
-            TodayText {
-                text: todayLine.emphasized(i18nc("the focus page's line about today: time spent working",
-                                                 "<b>%1</b> focused", StatsModel.formatDuration(StatsModel.todayWorkSeconds)))
-            }
-            TodayText {
-                visible: !page.compact
-                text: todayLine.emphasized(i18ncp("the focus page's line about today: days in a row with work",
-                                                  "Streak <b>%1 day</b>", "Streak <b>%1 days</b>", StatsModel.currentStreak))
-            }
-        }
-    }
-
-    component TodayText: Text {
-        textFormat: Text.StyledText
-        color: Theme.muted
-        font.pixelSize: Theme.fontCaption
     }
 }
