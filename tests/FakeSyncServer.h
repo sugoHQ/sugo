@@ -9,7 +9,6 @@
 #include <QList>
 #include <QObject>
 #include <QPointer>
-#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTimeZone>
 
@@ -20,6 +19,7 @@
 #include <sodium.h>
 
 #include "FakeSecretStore.h" // nextFakeEventSequence()
+#include "HttpTestServer.h"
 
 /**
  * The Sugo Sync API (docs/api.md of sugo-sync) in memory, over a local QTcpServer: sign-in
@@ -31,14 +31,10 @@
  * Every request is logged with nextFakeEventSequence(), so a test can order it against the
  * keyring accesses of FakeSecretStore. Failures can be programmed per path.
  */
-class FakeSyncServer : public QObject
+class FakeSyncServer : public HttpTestServer
 {
 public:
-    struct Request {
-        QByteArray method;
-        QByteArray path;
-        QByteArray body;
-        QHash<QByteArray, QByteArray> headers;
+    struct Request : HttpTestServer::Request {
         qint64 sequence = 0;
 
         QJsonObject json() const { return QJsonDocument::fromJson(body).object(); }
@@ -97,23 +93,6 @@ public:
         int status = 500;
         QByteArray method;
     };
-
-    FakeSyncServer()
-    {
-        const bool ok = m_server.listen(QHostAddress::LocalHost, 0);
-        Q_ASSERT(ok);
-        Q_UNUSED(ok);
-        connect(&m_server, &QTcpServer::newConnection, this, &FakeSyncServer::onConnection);
-    }
-
-    ~FakeSyncServer() override
-    {
-        for (QTcpSocket *s : m_buffers.keys()) {
-            QObject::disconnect(s, nullptr, this, nullptr);
-        }
-    }
-
-    QString base() const { return QStringLiteral("http://127.0.0.1:%1").arg(m_server.serverPort()); }
 
     // --- Settings ---------------------------------------------------------------------------------
     int deviceLimit = 2;
@@ -217,7 +196,6 @@ public:
         }
     }
 
-    QString userCodeFor(const QString &deviceCode) const { return codes.value(deviceCode).userCode; }
     /// The device code of a user code ("" if none).
     QString deviceCodeFor(const QString &userCode) const
     {
@@ -304,81 +282,38 @@ private:
         return QDateTime::fromMSecsSinceEpoch(1793793600000LL + 1000 * ++m_clockTicks, QTimeZone::UTC).toString(Qt::ISODateWithMs);
     }
 
-    void onConnection()
+    void handle(QTcpSocket *s, const HttpTestServer::Request &request) override
     {
-        while (QTcpSocket *s = m_server.nextPendingConnection()) {
-            m_buffers[s];
-            connect(s, &QTcpSocket::readyRead, this, [this, s]() { process(s); });
-            connect(s, &QTcpSocket::disconnected, this, [this, s]() {
-                m_buffers.remove(s);
-                s->deleteLater();
-            });
+        const Request req{request, nextFakeEventSequence()};
+        requests.append(req);
+        if (onRequest) {
+            onRequest(req);
         }
-    }
-
-    void process(QTcpSocket *s)
-    {
-        QByteArray &buf = m_buffers[s];
-        buf += s->readAll();
-        while (true) {
-            const int idx = buf.indexOf("\r\n\r\n");
-            if (idx < 0) {
-                return;
-            }
-            const QList<QByteArray> lines = buf.left(idx).split('\n');
-            Request req;
-            const QList<QByteArray> first = lines.first().trimmed().split(' ');
-            req.method = first.value(0);
-            req.path = first.value(1);
-            for (int i = 1; i < lines.size(); ++i) {
-                const int colon = lines.at(i).indexOf(':');
-                if (colon > 0) {
-                    req.headers.insert(lines.at(i).left(colon).trimmed().toLower(), lines.at(i).mid(colon + 1).trimmed());
-                }
-            }
-            const int len = req.headers.value("content-length").toInt();
-            if (buf.size() < idx + 4 + len) {
-                return;
-            }
-            req.body = buf.mid(idx + 4, len);
-            buf.remove(0, idx + 4 + len);
-            req.sequence = nextFakeEventSequence();
-            requests.append(req);
-            if (onRequest) {
-                onRequest(req);
-            }
-            if (offline) {
-                buf.clear();
-                s->abort();
-                return;
-            }
-            const int failure = failureFor(req);
-            if (failure == 0) {
-                buf.clear();
-                s->abort();
-                return;
-            }
-            if (failure > 0) {
-                fail(s, failure);
-            } else if (holdIf && holdIf(req)) {
-                m_held.append({QPointer<QTcpSocket>(s), req});
-            } else if (loseAnswers > 0) {
-                --loseAnswers;
-                m_muted = true;
-                respond(s, req);
-                m_muted = false;
-                buf.clear();
-                s->abort();
-                return;
-            } else if (garbleAnswers > 0) {
-                --garbleAnswers;
-                m_muted = true;
-                respond(s, req);
-                m_muted = false;
-                reply(s, 200, "<html>Not Sugo Sync</html>", {}, "text/html");
-            } else {
-                respond(s, req);
-            }
+        if (offline) {
+            drop(s);
+            return;
+        }
+        const int failure = failureFor(req);
+        if (failure == 0) {
+            drop(s);
+        } else if (failure > 0) {
+            fail(s, failure);
+        } else if (holdIf && holdIf(req)) {
+            m_held.append({QPointer<QTcpSocket>(s), req});
+        } else if (loseAnswers > 0) {
+            --loseAnswers;
+            m_muted = true;
+            respond(s, req);
+            m_muted = false;
+            drop(s);
+        } else if (garbleAnswers > 0) {
+            --garbleAnswers;
+            m_muted = true;
+            respond(s, req);
+            m_muted = false;
+            reply(s, 200, "<html>Not Sugo Sync</html>", {}, "text/html");
+        } else {
+            respond(s, req);
         }
     }
 
@@ -395,28 +330,22 @@ private:
         return -1;
     }
 
-    void reply(QTcpSocket *s, int status, const QByteArray &body = QByteArray(), const QList<QPair<QByteArray, QByteArray>> &headers = {},
+    void reply(QTcpSocket *s, int status, const QByteArray &body = QByteArray(), Headers headers = {},
                const QByteArray &type = "application/json")
     {
         if (m_muted) {
             return;
         }
-        QByteArray out = "HTTP/1.1 " + QByteArray::number(status) + " X\r\n";
         if (!body.isEmpty()) {
-            out += "Content-Type: " + type + "\r\n";
+            headers.prepend({"Content-Type", type});
         }
-        for (const auto &h : headers) {
-            out += h.first + ": " + h.second + "\r\n";
-        }
-        out += "Content-Length: " + QByteArray::number(body.size()) + "\r\nConnection: keep-alive\r\n\r\n" + body;
-        s->write(out);
-        s->flush();
+        send(s, status, headers, body);
     }
-    void replyJson(QTcpSocket *s, int status, const QJsonObject &json, const QList<QPair<QByteArray, QByteArray>> &headers = {})
+    void replyJson(QTcpSocket *s, int status, const QJsonObject &json, const Headers &headers = {})
     {
         reply(s, status, QJsonDocument(json).toJson(QJsonDocument::Compact), headers);
     }
-    void error(QTcpSocket *s, int status, const char *code, QJsonObject extra = {}, const QList<QPair<QByteArray, QByteArray>> &headers = {})
+    void error(QTcpSocket *s, int status, const char *code, QJsonObject extra = {}, const Headers &headers = {})
     {
         extra.insert(QStringLiteral("error"), QString::fromLatin1(code));
         extra.insert(QStringLiteral("message"), QStringLiteral("Fake: %1").arg(QString::fromLatin1(code)));
@@ -870,8 +799,6 @@ private:
         error(s, 404, "not_found");
     }
 
-    QTcpServer m_server;
-    QHash<QTcpSocket *, QByteArray> m_buffers;
     int m_counter = 0;
     int m_clockTicks = 0;
     bool m_muted = false; ///< The answer being written is lost.
