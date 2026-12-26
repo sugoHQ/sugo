@@ -555,6 +555,44 @@ QQC2.ApplicationWindow {
                 fail(32, "Disconnecting the calendar did not ask first");
                 return;
             }
+            // A connection test dropped because the account changed while it ran shows no check mark,
+            // although the status goes back to Ready; one that succeeds does. Changing the service
+            // drops the test before its request is made. Not on macOS: the passwords would go to
+            // the user's keychain.
+            if (CalendarSync && !DesktopStyle.macos) {
+                page.category = "calendar";
+                CalendarSync.enabled = true;
+                CalendarSync.serverUrl = "https://cloud.example.org";
+                for (const provider of ["nextcloud", "caldav"]) {
+                    CalendarSync.provider = provider;
+                    CalendarSync.username = "smoke";
+                    CalendarSync.setPassword("smoke-password");
+                    CalendarSync.calendarUrl = provider === "caldav" ? "http://127.0.0.1:9/calendar"
+                                                                     : "https://cloud.example.org/calendar";
+                }
+                const testButton = findItem(page, item => item.text === i18n("Test connection") && item.visible);
+                if (testButton) {
+                    testButton.clicked();
+                }
+                const testing = page.calWorking;
+                CalendarSync.provider = "nextcloud";
+                const ready = CalendarSync.status === CalendarSync.Ready;
+                const droppedShown = page.calTestOk;
+                CalendarSync.connectionTestSucceeded();
+                const successShown = page.calTestOk;
+                page.calTestOk = false;
+                CalendarSync.disconnect();
+                CalendarSync.provider = "caldav";
+                CalendarSync.disconnect();
+                CalendarSync.provider = "nextcloud";
+                CalendarSync.serverUrl = "";
+                page.category = "general";
+                if (!testing || !ready || droppedShown || !successShown) {
+                    fail(73, "A connection test dropped for another account showed the check mark, or one that succeeded did not: testing="
+                         + testing + " ready=" + ready + " dropped=" + droppedShown + " succeeded=" + successShown);
+                    return;
+                }
+            }
             if (!checkSync(page)) {
                 return;
             }

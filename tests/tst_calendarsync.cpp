@@ -1512,6 +1512,63 @@ private Q_SLOTS:
         checkNoSecrets();
     }
 
+    void onlyATestOfTheAccountInUseSucceeds_data()
+    {
+        QTest::addColumn<QString>("change");
+        QTest::addColumn<QByteArray>("during"); // the request of the test on its way meanwhile
+        QTest::addColumn<bool>("succeeds");
+        for (const char *during : {"PUT", "DELETE"}) {
+            for (const char *change : {"nothing", "password", "username", "calendar server", "nextcloud server", "provider", "disconnect", "disable"}) {
+                QTest::addRow("%s during %s", change, during) << QString::fromLatin1(change) << QByteArray(during) << (qstrcmp(change, "nothing") == 0);
+            }
+        }
+    }
+    void onlyATestOfTheAccountInUseSucceeds()
+    {
+        QFETCH(QString, change);
+        QFETCH(QByteArray, during);
+        QFETCH(bool, succeeds);
+        configureCustom();
+        // The same server under another name: another server, as far as the account goes.
+        const QString elsewhere = m_server->base().replace(QStringLiteral("127.0.0.1"), QStringLiteral("localhost"));
+        if (change == QLatin1String("nextcloud server")) {
+            m_sync->setProvider(QStringLiteral("nextcloud"));
+            m_sync->setServerUrl(m_server->base());
+            m_sync->setUsername(QStringLiteral("alice"));
+            m_sync->setPassword(kPassword);
+            m_sync->selectCalendar(m_server->base() + QStringLiteral("/cal/personal"), QStringLiteral("Personal"));
+        }
+        QSignalSpy succeeded(m_sync.get(), &CalendarSync::connectionTestSucceeded);
+        m_server->hold = [during](const FakeServer::Request &req) {
+            return req.method == during;
+        };
+        m_sync->testConnection();
+        QTRY_COMPARE(m_server->heldCount(), 1);
+        QCOMPARE(m_sync->status(), CalendarSync::Working);
+
+        if (change == QLatin1String("password")) {
+            m_sync->setPassword(QStringLiteral("another password"));
+        } else if (change == QLatin1String("username")) {
+            m_sync->setUsername(QStringLiteral("mallory"));
+        } else if (change == QLatin1String("calendar server")) {
+            m_sync->setCalendarUrl(elsewhere + QStringLiteral("/cal/personal"));
+        } else if (change == QLatin1String("nextcloud server")) {
+            m_sync->setServerUrl(elsewhere);
+        } else if (change == QLatin1String("provider")) {
+            m_sync->setProvider(QStringLiteral("nextcloud"));
+        } else if (change == QLatin1String("disconnect")) {
+            m_sync->disconnect();
+        } else if (change == QLatin1String("disable")) {
+            m_sync->setEnabled(false);
+        }
+        QCOMPARE(succeeded.count(), 0);
+        m_server->hold = nullptr;
+        m_server->releaseHeld();
+        QTRY_VERIFY(m_sync->status() != CalendarSync::Working);
+        QTest::qWait(50);
+        QCOMPARE(succeeded.count(), succeeds ? 1 : 0);
+    }
+
     void testConnection403IsTheCalendarRefusingNotTheLogin()
     {
         // A calendar shared read-only answers the test event with 403: the login is fine, so

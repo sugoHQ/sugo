@@ -66,10 +66,6 @@ QQC2.Page {
         if (calWorking) {
             calTestOk = false;
         } else {
-            if (calAction === "test" && CalendarSync && calStatus === CalendarSync.Ready) {
-                calTestOk = true;
-                calTestOkTimer.restart();
-            }
             calAction = "";
         }
     }
@@ -97,6 +93,12 @@ QQC2.Page {
             page.calInputError = message;
             ++page.calRejections;
             applicationWindow().showPassiveNotification(message);
+        }
+        // Not told from the status: it also goes back to Ready when a test is dropped because the
+        // account changed while it ran.
+        function onConnectionTestSucceeded() {
+            page.calTestOk = true;
+            calTestOkTimer.restart();
         }
         function onProviderChanged() {
             page.resetCalFields();
