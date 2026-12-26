@@ -891,6 +891,8 @@ private Q_SLOTS:
         QCOMPARE(server->accounts.value(kUser).readyVerifier, verifier);
         // Checked once, then never asked again: it changes only when the account starts over.
         QTRY_COMPARE(server->count("GET", "/v1/key/verifier"), 1);
+        // The server logs the request before A has read the answer: restart only once A has stored it.
+        QTRY_VERIFY(a.settings->value(QStringLiteral("Sync/ReadyVerifierChecked")).toBool());
         QCOMPARE(server->count("PUT", "/v1/key/verifier"), 0);
         restart(a);
         QTest::qWait(50);
