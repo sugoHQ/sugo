@@ -1854,6 +1854,7 @@ void CalendarSync::testConnection()
                                   describeFailure(del)));
             }
             setStatus(Ready, i18n("Connection test succeeded"));
+            Q_EMIT connectionTestSucceeded();
             trySend();
         });
     });
