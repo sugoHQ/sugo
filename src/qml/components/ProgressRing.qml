@@ -9,26 +9,7 @@ Item {
 
     /// 0..1, drawn clockwise from the top.
     property real progress: 0
-    /// The gradient along the arc, from its start to its end.
-    property color startColor: Theme.brandPeach
-    property color middleColor: Theme.brand
-    property color endColor: Theme.brandMagenta
-    property color trackColor: Theme.track
     property real lineWidth: Theme.spaceMd
-
-    /// Eases forward to each new value; off when the caller animates `progress` itself.
-    property bool animated: true
-
-    // Drawn value: eases forward in small steps; jumps (no animation) when the progress resets.
-    property real shown: progress
-    onProgressChanged: {
-        shownAnim.enabled = animated && progress > shown;
-        shown = progress;
-    }
-    Behavior on shown {
-        id: shownAnim
-        NumberAnimation { duration: Theme.durationLong; easing.type: Easing.OutCubic }
-    }
 
     default property alias content: contentItem.data
 
@@ -37,7 +18,7 @@ Item {
     readonly property real radius: (Math.min(width, height) - lineWidth) / 2
     readonly property real outer: radius + lineWidth / 2
     readonly property real inner: radius - lineWidth / 2
-    readonly property real sweep: 360 * Math.min(0.99995, Math.max(0, shown))
+    readonly property real sweep: 360 * Math.min(0.99995, Math.max(0, progress))
     readonly property real endAngle: (-90 + sweep) * Math.PI / 180
 
     function px(r: real, a: real): real {
@@ -52,7 +33,7 @@ Item {
         preferredRendererType: Shape.CurveRenderer
 
         ShapePath {
-            strokeColor: root.trackColor
+            strokeColor: Theme.track
             strokeWidth: root.lineWidth
             fillColor: "transparent"
             PathAngleArc {
@@ -76,9 +57,9 @@ Item {
                 y1: 0
                 x2: root.width * 0.85
                 y2: root.height
-                GradientStop { position: 0; color: root.shown > 0 ? root.startColor : "transparent" }
-                GradientStop { position: 0.5; color: root.shown > 0 ? root.middleColor : "transparent" }
-                GradientStop { position: 1; color: root.shown > 0 ? root.endColor : "transparent" }
+                GradientStop { position: 0; color: root.progress > 0 ? Theme.brandPeach : "transparent" }
+                GradientStop { position: 0.5; color: root.progress > 0 ? Theme.brand : "transparent" }
+                GradientStop { position: 1; color: root.progress > 0 ? Theme.brandMagenta : "transparent" }
             }
             startX: root.cx
             startY: root.cy - root.outer
