@@ -16,7 +16,8 @@
  * `shortcuts list` prints list.txt. `open <file>` plays the user clicking Add Shortcut: it adds
  * the file's name (without ".shortcut") to list.txt, unless `ignore` exists (the user never
  * confirms). A file `fail-<program>` makes that program fail with its content as error output,
- * `hang-<program>` makes it never answer. Nothing real is ever run.
+ * `hang-<program>` makes it never answer, `commands-<program>` holds shell commands it runs in
+ * place of its own. Nothing real is ever run.
  */
 class FakeShortcutTools
 {
@@ -33,6 +34,7 @@ line="$name|"
 for arg in "$@"; do line="$line$arg|"; done
 echo "$line" >> "$dir/calls.log"
 [ -f "$dir/hang-$name" ] && exec sleep 30
+[ -f "$dir/commands-$name" ] && . "$dir/commands-$name"
 [ -f "$dir/fail-$name" ] && { cat "$dir/fail-$name" >&2; exit 1; }
 if [ "$name" = shortcuts ] && [ "$1" = list ]; then
     [ -f "$dir/list.txt" ] && cat "$dir/list.txt"
@@ -70,6 +72,8 @@ exit 0
     void setList(const QStringList &names) { write(QStringLiteral("list.txt"), names.isEmpty() ? QByteArray() : names.join(QLatin1Char('\n')).toUtf8() + "\n"); }
     void setFails(const QString &program, const QByteArray &error) { write(QStringLiteral("fail-") + program, error); }
     void setHangs(const QString &program) { write(QStringLiteral("hang-") + program, "1"); }
+    /// The program runs these shell commands first; they end with "exit" to replace its answer.
+    void setCommands(const QString &program, const QByteArray &commands) { write(QStringLiteral("commands-") + program, commands); }
     /// The user never clicks Add Shortcut.
     void setIgnored() { write(QStringLiteral("ignore"), "1"); }
     void removeFile(const QString &name) { QFile::remove(QDir(directory()).filePath(name + QStringLiteral(".shortcut"))); }
