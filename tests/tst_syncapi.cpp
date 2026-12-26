@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QSignalSpy>
 #include <QTest>
 
+#include <functional>
 #include <memory>
 
 #include "FakeSecretStore.h"
@@ -26,6 +28,22 @@ QByteArray someBlob()
 QJsonObject storedItem(const FakeSecretStore &store)
 {
     return QJsonDocument::fromJson(store.secrets->value(SyncSecrets::itemKey()).toUtf8()).object();
+}
+
+/// One call of the API, for a table of them.
+using ApiCall = std::function<void(SyncApi &, SyncApi::Callback)>;
+using Headers = QMap<QByteArray, QByteArray>;
+
+/// The headers of `request` that differ from one call to the other, but Authorization.
+Headers wireHeaders(const FakeSyncServer::Request &request)
+{
+    Headers out;
+    for (const char *name : {"content-type", "if-match", "if-none-match"}) {
+        if (request.headers.contains(name)) {
+            out.insert(name, request.headers.value(name));
+        }
+    }
+    return out;
 }
 } // namespace
 
@@ -525,6 +543,111 @@ private Q_SLOTS:
         QVERIFY(server->requests.isEmpty());
     }
 
+    void requestsOnTheWire_data()
+    {
+        QTest::addColumn<ApiCall>("call");
+        QTest::addColumn<QByteArray>("method");
+        QTest::addColumn<QByteArray>("path");
+        QTest::addColumn<bool>("authorized");
+        QTest::addColumn<Headers>("headers"); // see wireHeaders()
+        QTest::addColumn<QByteArray>("body");
+
+        const QByteArray raw = "\xfb\xff\xbf"; // "+/+/" in Base64 (moc takes a "//" in a raw string for a comment)
+        const QString id = QStringLiteral("dev/1 b");
+        const Headers none;
+        const Headers json{{"content-type", "application/json"}};
+        using Cb = SyncApi::Callback;
+
+        QTest::newRow("startDevice") << ApiCall([=](SyncApi &a, Cb cb) { a.startDevice(QStringLiteral("pc"), QStringLiteral("linux"), raw, cb); })
+                                     << QByteArray("POST") << QByteArray("/v1/auth/device") << false << json
+                                     << QByteArray(R"({"name":"pc","platform":"linux","public_key":"+/+/"})");
+        QTest::newRow("pollToken") << ApiCall([](SyncApi &a, Cb cb) { a.pollToken(QStringLiteral("dc_1"), cb); })
+                                   << QByteArray("POST") << QByteArray("/v1/auth/token") << false << json
+                                   << QByteArray(R"({"device_code":"dc_1","grant_type":"device_code"})");
+        QTest::newRow("listDevices") << ApiCall([](SyncApi &a, Cb cb) { a.listDevices(cb); })
+                                     << QByteArray("GET") << QByteArray("/v1/devices") << true << none << QByteArray();
+        QTest::newRow("disconnectDevice") << ApiCall([=](SyncApi &a, Cb cb) { a.disconnectDevice(id, cb); })
+                                          << QByteArray("DELETE") << QByteArray("/v1/devices/dev%2F1%20b") << true << none << QByteArray();
+        QTest::newRow("putDeviceKey") << ApiCall([=](SyncApi &a, Cb cb) { a.putDeviceKey(id, raw, cb); })
+                                      << QByteArray("PUT") << QByteArray("/v1/devices/dev%2F1%20b/key") << true << json
+                                      << QByteArray(R"({"sealed_key":"+/+/"})");
+        QTest::newRow("getKey") << ApiCall([](SyncApi &a, Cb cb) { a.getKey(cb); })
+                                << QByteArray("GET") << QByteArray("/v1/key") << true << none << QByteArray();
+        QTest::newRow("confirmKey") << ApiCall([](SyncApi &a, Cb cb) { a.confirmKey(cb); })
+                                    << QByteArray("DELETE") << QByteArray("/v1/key") << true << none << QByteArray();
+        QTest::newRow("getReadyVerifier") << ApiCall([](SyncApi &a, Cb cb) { a.getReadyVerifier(cb); })
+                                          << QByteArray("GET") << QByteArray("/v1/key/verifier") << true << none << QByteArray();
+        QTest::newRow("putReadyVerifier") << ApiCall([=](SyncApi &a, Cb cb) { a.putReadyVerifier(raw, cb); })
+                                          << QByteArray("PUT") << QByteArray("/v1/key/verifier") << true << json
+                                          << QByteArray(R"({"ready_verifier":"+/+/"})");
+        // A POST without a body, not with an empty object; its content type is sent all the same.
+        QTest::newRow("getReadyChallenge") << ApiCall([](SyncApi &a, Cb cb) { a.getReadyChallenge(cb); })
+                                           << QByteArray("POST") << QByteArray("/v1/key/challenge") << true << json << QByteArray();
+        QTest::newRow("proveKey") << ApiCall([=](SyncApi &a, Cb cb) { a.proveKey(raw, "abc", cb); })
+                                  << QByteArray("POST") << QByteArray("/v1/key/ready") << true << json
+                                  << QByteArray(R"({"nonce":"+/+/","signature":"YWJj"})");
+        QTest::newRow("getRecovery") << ApiCall([](SyncApi &a, Cb cb) { a.getRecovery(cb); })
+                                     << QByteArray("GET") << QByteArray("/v1/recovery") << true << none << QByteArray();
+        QTest::newRow("putRecovery") << ApiCall([=](SyncApi &a, Cb cb) { a.putRecovery(raw, QByteArray(), cb); })
+                                     << QByteArray("PUT") << QByteArray("/v1/recovery") << true << json << QByteArray(R"({"recovery":"+/+/"})");
+        QTest::newRow("putRecovery, verifier") << ApiCall([=](SyncApi &a, Cb cb) { a.putRecovery(raw, "abc", cb); })
+                                               << QByteArray("PUT") << QByteArray("/v1/recovery") << true << json
+                                               << QByteArray(R"({"ready_verifier":"YWJj","recovery":"+/+/"})");
+        QTest::newRow("getBlob") << ApiCall([](SyncApi &a, Cb cb) { a.getBlob(SyncKind::Presets, QByteArray(), cb); })
+                                 << QByteArray("GET") << QByteArray("/v1/blob/presets") << true << none << QByteArray();
+        QTest::newRow("getBlob, etag") << ApiCall([](SyncApi &a, Cb cb) { a.getBlob(SyncKind::Presets, "e1", cb); })
+                                       << QByteArray("GET") << QByteArray("/v1/blob/presets") << true
+                                       << Headers{{"if-none-match", "\"e1\""}} << QByteArray();
+        QTest::newRow("putBlob") << ApiCall([=](SyncApi &a, Cb cb) { a.putBlob(SyncKind::Presets, raw, QByteArray(), cb); })
+                                 << QByteArray("PUT") << QByteArray("/v1/blob/presets") << true
+                                 << Headers{{"content-type", "application/octet-stream"}, {"if-none-match", "*"}} << raw;
+        QTest::newRow("putBlob, etag") << ApiCall([=](SyncApi &a, Cb cb) { a.putBlob(SyncKind::Presets, raw, "e1", cb); })
+                                       << QByteArray("PUT") << QByteArray("/v1/blob/presets") << true
+                                       << Headers{{"content-type", "application/octet-stream"}, {"if-match", "\"e1\""}} << raw;
+    }
+    void requestsOnTheWire()
+    {
+        QFETCH(ApiCall, call);
+        QFETCH(QByteArray, method);
+        QFETCH(QByteArray, path);
+        QFETCH(bool, authorized);
+        QFETCH(Headers, headers);
+        QFETCH(QByteArray, body);
+        link();
+        // The renewal first, so the only request left is the call's own.
+        bool renewed = false;
+        api->ensureAccessToken([&](const SyncError &e) { renewed = e.ok(); });
+        QTRY_VERIFY(renewed);
+        const QByteArray token = server->accessTokens.keys().value(0).toUtf8();
+        QVERIFY(!token.isEmpty());
+        server->requests.clear();
+
+        wait([&](auto cb) { call(*api, cb); }); // what the server makes of it does not matter here
+        QCOMPARE(server->requests.size(), 1);
+        const FakeSyncServer::Request sent = server->requests.first();
+        QCOMPARE(sent.method, method);
+        QCOMPARE(sent.path, path);
+        QCOMPARE(sent.headers.value("authorization"), authorized ? "Bearer " + token : QByteArray());
+        QCOMPARE(wireHeaders(sent), headers);
+        QCOMPARE(sent.body, body);
+    }
+
+    void renewalOnTheWire()
+    {
+        link();
+        const QByteArray token = secrets->refreshToken().toUtf8();
+        bool renewed = false;
+        api->ensureAccessToken([&](const SyncError &e) { renewed = e.ok(); });
+        QTRY_VERIFY(renewed);
+        QCOMPARE(server->requests.size(), 1);
+        const FakeSyncServer::Request sent = server->requests.first();
+        QCOMPARE(sent.method, QByteArray("POST"));
+        QCOMPARE(sent.path, QByteArray("/v1/auth/token"));
+        QVERIFY(!sent.headers.contains("authorization"));
+        QCOMPARE(wireHeaders(sent), (Headers{{"content-type", "application/json"}}));
+        QCOMPARE(sent.body, R"({"grant_type":"refresh_token","refresh_token":")" + token + R"("})");
+    }
+
     void blobPreconditions()
     {
         link();
@@ -554,6 +677,7 @@ private Q_SLOTS:
 
         SyncReply full = wait([&](auto cb) { api->getBlob(SyncKind::Presets, QByteArray(), cb); });
         QCOMPARE(full.http, 200);
+        QVERIFY(full.ok()); // a blob is not JSON, and not expected to be
         QCOMPARE(full.body, blob);
         QCOMPARE(full.etag, replaced.etag);
 
