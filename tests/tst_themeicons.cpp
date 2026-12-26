@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <QColor>
 #include <QDir>
+#include <QFile>
 #include <QIcon>
 #include <QImage>
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <utility>
+
 #include "ThemeIcons.h"
+
+/// Colours of a tile, each with the shade it is repainted in.
+using Shades = QList<std::pair<QString, QString>>;
 
 /// The icons of the desktop's theme, as QML gets them through image://icon/.
 class ThemeIconsTest : public QObject
@@ -94,6 +101,47 @@ private Q_SLOTS:
                  QStringLiteral("qrc:/icons/sugo-focus.svg"));
         QCOMPARE(ThemeIcons::tintedTileIcon(QStringLiteral("chronometer"), QColor(Qt::red)),
                  QStringLiteral("chronometer"));
+    }
+
+    void repaintedTile_data()
+    {
+        QTest::addColumn<QString>("name");
+        QTest::addColumn<QColor>("color");
+        QTest::addColumn<Shades>("shades");
+
+        QTest::newRow("one gradient") << QStringLiteral("sugo-focus") << QColor(61, 174, 233)
+                                      << Shades{{QStringLiteral("#ffa36b"), QStringLiteral("#8ad7ff")},
+                                                {QStringLiteral("#ff3d3d"), QStringLiteral("#49c0ff")},
+                                                {QStringLiteral("#c2185b"), QStringLiteral("#3495c7")}};
+        // The spiral has three stops and the leaf two: each spreads the shades over its own.
+        // The opacity of the colour is left out.
+        QTest::newRow("two gradients") << QStringLiteral("sugo-tomato") << QColor(230, 126, 34, 128)
+                                       << Shades{{QStringLiteral("#ffa36b"), QStringLiteral("#ffaf69")},
+                                                 {QStringLiteral("#ff3d3d"), QStringLiteral("#ff8d28")},
+                                                 {QStringLiteral("#c2185b"), QStringLiteral("#c56c1d")},
+                                                 {QStringLiteral("#8ee88a"), QStringLiteral("#ffaf69")},
+                                                 {QStringLiteral("#1f9d55"), QStringLiteral("#c56c1d")}};
+    }
+
+    void repaintedTile()
+    {
+        QFETCH(const QString, name);
+        QFETCH(const QColor, color);
+        QFETCH(const Shades, shades);
+
+        // Only those colours change: the dark tile and every other byte stay as in the file.
+        QFile file(QStringLiteral(":/icons/%1.svg").arg(name));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QString expected = QString::fromUtf8(file.readAll());
+        for (const auto &[original, shade] : shades) {
+            QCOMPARE(expected.count(original), 1);
+            expected.replace(original, shade);
+        }
+
+        const QString prefix = QStringLiteral("data:image/svg+xml;base64,");
+        const QString url = ThemeIcons::tintedTileIcon(QStringLiteral("qrc:/icons/%1.svg").arg(name), color);
+        QVERIFY(url.startsWith(prefix));
+        QCOMPARE(QString::fromUtf8(QByteArray::fromBase64(url.mid(prefix.size()).toLatin1())), expected);
     }
 
     void bundledFallbackTheme()
