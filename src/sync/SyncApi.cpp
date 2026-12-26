@@ -65,6 +65,11 @@ QByteArray jsonBody(const QJsonObject &object)
     return QJsonDocument(object).toJson(QJsonDocument::Compact);
 }
 
+QString base64Text(const QByteArray &data)
+{
+    return QString::fromLatin1(data.toBase64());
+}
+
 QString encodedId(const QString &id)
 {
     return QString::fromLatin1(QUrl::toPercentEncoding(id));
@@ -203,29 +208,31 @@ QNetworkAccessManager *SyncApi::network()
 
 // --- Calls -------------------------------------------------------------------------------------
 
+SyncApi::Request SyncApi::makeRequest(const QByteArray &verb, const QString &path, const QJsonObject &json)
+{
+    Request r;
+    r.verb = verb;
+    r.path = path;
+    if (!json.isEmpty()) {
+        r.body = jsonBody(json);
+    }
+    return r;
+}
+
 void SyncApi::startDevice(const QString &name, const QString &platform, const QByteArray &publicKey, Callback done)
 {
-    QJsonObject body;
-    body.insert(QLatin1String("name"), name);
-    body.insert(QLatin1String("platform"), platform);
-    body.insert(QLatin1String("public_key"), QString::fromLatin1(publicKey.toBase64()));
-    Request r;
-    r.verb = "POST";
-    r.path = QStringLiteral("/v1/auth/device");
-    r.body = jsonBody(body);
+    Request r = makeRequest("POST", QStringLiteral("/v1/auth/device"),
+                            {{QLatin1String("name"), name},
+                             {QLatin1String("platform"), platform},
+                             {QLatin1String("public_key"), base64Text(publicKey)}});
     r.auth = false;
     call(r, std::move(done));
 }
 
 void SyncApi::pollToken(const QString &deviceCode, Callback done)
 {
-    QJsonObject body;
-    body.insert(QLatin1String("grant_type"), QStringLiteral("device_code"));
-    body.insert(QLatin1String("device_code"), deviceCode);
-    Request r;
-    r.verb = "POST";
-    r.path = QStringLiteral("/v1/auth/token");
-    r.body = jsonBody(body);
+    Request r = makeRequest("POST", QStringLiteral("/v1/auth/token"),
+                            {{QLatin1String("grant_type"), QStringLiteral("device_code")}, {QLatin1String("device_code"), deviceCode}});
     r.auth = false;
     call(r, [this, done](const SyncReply &reply) {
         if (!reply.ok() || takeTokens(reply.json)) {
@@ -240,113 +247,70 @@ void SyncApi::pollToken(const QString &deviceCode, Callback done)
 
 void SyncApi::listDevices(Callback done)
 {
-    Request r;
-    r.verb = "GET";
-    r.path = QStringLiteral("/v1/devices");
-    call(r, std::move(done));
+    call(makeRequest("GET", QStringLiteral("/v1/devices")), std::move(done));
 }
 
 void SyncApi::disconnectDevice(const QString &id, Callback done)
 {
-    Request r;
-    r.verb = "DELETE";
-    r.path = QStringLiteral("/v1/devices/") + encodedId(id);
-    call(r, std::move(done));
+    call(makeRequest("DELETE", QStringLiteral("/v1/devices/") + encodedId(id)), std::move(done));
 }
 
 void SyncApi::putDeviceKey(const QString &id, const QByteArray &sealed, Callback done)
 {
-    QJsonObject body;
-    body.insert(QLatin1String("sealed_key"), QString::fromLatin1(sealed.toBase64()));
-    Request r;
-    r.verb = "PUT";
-    r.path = QStringLiteral("/v1/devices/") + encodedId(id) + QStringLiteral("/key");
-    r.body = jsonBody(body);
-    call(r, std::move(done));
+    call(makeRequest("PUT", QStringLiteral("/v1/devices/") + encodedId(id) + QStringLiteral("/key"),
+                     {{QLatin1String("sealed_key"), base64Text(sealed)}}),
+         std::move(done));
 }
 
 void SyncApi::getKey(Callback done)
 {
-    Request r;
-    r.verb = "GET";
-    r.path = QStringLiteral("/v1/key");
-    call(r, std::move(done));
+    call(makeRequest("GET", QStringLiteral("/v1/key")), std::move(done));
 }
 
 void SyncApi::confirmKey(Callback done)
 {
-    Request r;
-    r.verb = "DELETE";
-    r.path = QStringLiteral("/v1/key");
-    call(r, std::move(done));
+    call(makeRequest("DELETE", QStringLiteral("/v1/key")), std::move(done));
 }
 
 void SyncApi::getRecovery(Callback done)
 {
-    Request r;
-    r.verb = "GET";
-    r.path = QStringLiteral("/v1/recovery");
-    call(r, std::move(done));
+    call(makeRequest("GET", QStringLiteral("/v1/recovery")), std::move(done));
 }
 
 void SyncApi::getReadyVerifier(Callback done)
 {
-    Request r;
-    r.verb = "GET";
-    r.path = QStringLiteral("/v1/key/verifier");
-    call(r, std::move(done));
+    call(makeRequest("GET", QStringLiteral("/v1/key/verifier")), std::move(done));
 }
 
 void SyncApi::putReadyVerifier(const QByteArray &verifier, Callback done)
 {
-    QJsonObject body;
-    body.insert(QLatin1String("ready_verifier"), QString::fromLatin1(verifier.toBase64()));
-    Request r;
-    r.verb = "PUT";
-    r.path = QStringLiteral("/v1/key/verifier");
-    r.body = jsonBody(body);
-    call(r, std::move(done));
+    call(makeRequest("PUT", QStringLiteral("/v1/key/verifier"), {{QLatin1String("ready_verifier"), base64Text(verifier)}}), std::move(done));
 }
 
 void SyncApi::getReadyChallenge(Callback done)
 {
-    Request r;
-    r.verb = "POST";
-    r.path = QStringLiteral("/v1/key/challenge");
-    call(r, std::move(done));
+    call(makeRequest("POST", QStringLiteral("/v1/key/challenge")), std::move(done));
 }
 
 void SyncApi::proveKey(const QByteArray &nonce, const QByteArray &signature, Callback done)
 {
-    QJsonObject body;
-    body.insert(QLatin1String("nonce"), QString::fromLatin1(nonce.toBase64()));
-    body.insert(QLatin1String("signature"), QString::fromLatin1(signature.toBase64()));
-    Request r;
-    r.verb = "POST";
-    r.path = QStringLiteral("/v1/key/ready");
-    r.body = jsonBody(body);
-    call(r, std::move(done));
+    call(makeRequest("POST", QStringLiteral("/v1/key/ready"),
+                     {{QLatin1String("nonce"), base64Text(nonce)}, {QLatin1String("signature"), base64Text(signature)}}),
+         std::move(done));
 }
 
 void SyncApi::putRecovery(const QByteArray &sealed, const QByteArray &readyVerifier, Callback done)
 {
-    QJsonObject body;
-    body.insert(QLatin1String("recovery"), QString::fromLatin1(sealed.toBase64()));
+    QJsonObject body{{QLatin1String("recovery"), base64Text(sealed)}};
     if (!readyVerifier.isEmpty()) {
-        body.insert(QLatin1String("ready_verifier"), QString::fromLatin1(readyVerifier.toBase64()));
+        body.insert(QLatin1String("ready_verifier"), base64Text(readyVerifier));
     }
-    Request r;
-    r.verb = "PUT";
-    r.path = QStringLiteral("/v1/recovery");
-    r.body = jsonBody(body);
-    call(r, std::move(done));
+    call(makeRequest("PUT", QStringLiteral("/v1/recovery"), body), std::move(done));
 }
 
 void SyncApi::getBlob(SyncKind kind, const QByteArray &etag, Callback done)
 {
-    Request r;
-    r.verb = "GET";
-    r.path = QStringLiteral("/v1/blob/") + SyncKinds::name(kind);
+    Request r = makeRequest("GET", QStringLiteral("/v1/blob/") + SyncKinds::name(kind));
     r.expectJson = false;
     if (!etag.isEmpty()) {
         r.headers.append({QByteArrayLiteral("If-None-Match"), '"' + etag + '"'});
@@ -356,9 +320,7 @@ void SyncApi::getBlob(SyncKind kind, const QByteArray &etag, Callback done)
 
 void SyncApi::putBlob(SyncKind kind, const QByteArray &blob, const QByteArray &etag, Callback done)
 {
-    Request r;
-    r.verb = "PUT";
-    r.path = QStringLiteral("/v1/blob/") + SyncKinds::name(kind);
+    Request r = makeRequest("PUT", QStringLiteral("/v1/blob/") + SyncKinds::name(kind));
     r.body = blob;
     r.contentType = "application/octet-stream";
     r.expectJson = false;
@@ -406,13 +368,8 @@ void SyncApi::ensureAccessToken(TokenCallback done)
 
 void SyncApi::sendRefresh(const QString &refreshToken, int attempt, qint64 firstSentAt)
 {
-    QJsonObject body;
-    body.insert(QLatin1String("grant_type"), QStringLiteral("refresh_token"));
-    body.insert(QLatin1String("refresh_token"), refreshToken);
-    Request r;
-    r.verb = "POST";
-    r.path = QStringLiteral("/v1/auth/token");
-    r.body = jsonBody(body);
+    Request r = makeRequest("POST", QStringLiteral("/v1/auth/token"),
+                            {{QLatin1String("grant_type"), QStringLiteral("refresh_token")}, {QLatin1String("refresh_token"), refreshToken}});
     r.auth = false;
     r.timeoutMs = kRefreshTimeoutMs;
     send(r, QString(), [this, refreshToken, attempt, firstSentAt](const SyncReply &reply) {
