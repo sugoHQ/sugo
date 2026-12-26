@@ -5,8 +5,10 @@
 #include <QList>
 #include <QString>
 
+#include <functional>
 #include <memory>
 #include <optional>
+#include <utility>
 
 #include "SecretStore.h"
 
@@ -46,12 +48,18 @@ public:
     std::shared_ptr<bool> refuses = std::make_shared<bool>(false);
     std::shared_ptr<int> reads = std::make_shared<int>(0);
     std::shared_ptr<QList<Access>> log = std::make_shared<QList<Access>>();
+    /// Runs once, inside the next write and before it stores: what happens while the keyring shows
+    /// its prompt, which SecretServiceStore waits for in an event loop. As there, reads and writes
+    /// fail meanwhile (no second prompt on top of the first).
+    std::function<void()> duringPrompt;
+    /// The next write that is not refused by an open prompt fails (the user dismissed it).
+    bool failNextWrite = false;
 
     std::optional<QString> read(const QString &key) override
     {
         ++*reads;
         m_refused = *available && *refuses;
-        const bool ok = *available && !*refuses;
+        const bool ok = *available && !*refuses && !m_prompting;
         log->append({Access::Read, key, QString(), ok, nextFakeEventSequence()});
         if (!ok) {
             return std::nullopt;
@@ -60,7 +68,12 @@ public:
     }
     bool write(const QString &key, const QString &secret) override
     {
-        const bool ok = *available && !*failWrites;
+        if (duringPrompt && !m_prompting) {
+            m_prompting = true;
+            std::exchange(duringPrompt, nullptr)();
+            m_prompting = false;
+        }
+        const bool ok = *available && !*failWrites && !m_prompting && !std::exchange(failNextWrite, false);
         log->append({Access::Write, key, secret, ok, nextFakeEventSequence()});
         if (!ok) {
             return false;
@@ -89,4 +102,5 @@ public:
 
 private:
     bool m_refused = false;
+    bool m_prompting = false;
 };

@@ -223,6 +223,34 @@ private Q_SLOTS:
         QVERIFY(secrets.values().isEmpty());
         QVERIFY(secrets.refreshToken().isEmpty());
     }
+
+    void clearDuringAWriteWins_data()
+    {
+        QTest::addColumn<bool>("stored");
+        QTest::newRow("the prompt is accepted") << true;
+        QTest::newRow("the prompt is dismissed") << false;
+    }
+    void clearDuringAWriteWins()
+    {
+        QFETCH(bool, stored);
+        FakeSecretStore store;
+        SyncSecrets secrets(&store);
+        QVERIFY(secrets.replace(sample()));
+        bool cleared = true;
+        store.duringPrompt = [&]() {
+            cleared = secrets.clear(); // refused: a prompt is open
+            store.failNextWrite = !stored;
+        };
+        QVERIFY(!secrets.setRefreshToken(QStringLiteral("rt_two")));
+        QVERIFY(!cleared);
+        QVERIFY(store.secrets->isEmpty());
+        QVERIFY(secrets.values().isEmpty());
+        QVERIFY(secrets.refreshToken().isEmpty());
+
+        // A new sign-in writes as usual.
+        QVERIFY(secrets.replace(sample()));
+        QVERIFY(!store.secrets->isEmpty());
+    }
 };
 
 QTEST_GUILESS_MAIN(SyncSecretsTest)
