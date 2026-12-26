@@ -1891,25 +1891,9 @@ void CalendarSync::discover(std::function<void(bool)> done)
                     }
                     listCalendars(home.isEmpty() ? url : home, stale, done);
                 },
-                [url, stale, done, failed, this](const Result &r) {
-                    // A 403 to the principal is, as one to the root, the server keeping it from
-                    // this account, not a refused login.
-                    if (r.http == 403 && !stale()) {
-                        listCalendars(url, stale, done);
-                        return;
-                    }
-                    failed(r);
-                });
+                failed);
         },
-        [url, stale, done, failed, this](const Result &r) {
-            // A 403 to the root is the server keeping it from this account (an ACL, a proxy
-            // rule), not a refused login: the login name's calendars may still be readable.
-            if (r.http == 403 && !stale()) {
-                listCalendars(url, stale, done);
-                return;
-            }
-            failed(r);
-        });
+        failed);
 }
 
 void CalendarSync::findHref(const QUrl &url, const QByteArray &property, const QString &name, std::function<void(const QUrl &)> found,
@@ -1922,8 +1906,11 @@ void CalendarSync::findHref(const QUrl &url, const QByteArray &property, const Q
             [url, name, found, failed](const Result &r) {
                 if (r.http == 207) {
                     found(hrefInProperty(r.body, name, url));
-                } else if (r.http == 404 || r.http == 405 || r.http == 501) {
-                    found(QUrl()); // not a place or a request this server knows
+                } else if (r.http == 403 || r.http == 404 || r.http == 405 || r.http == 501) {
+                    // Not a place or a request this server knows, or (403) one it keeps from this
+                    // account (an ACL, a proxy rule): not a refused login, so the login name's
+                    // calendars may still be readable.
+                    found(QUrl());
                 } else {
                     failed(r); // refused, unreachable, broken: the fallback would fare no better
                 }
