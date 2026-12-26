@@ -339,6 +339,40 @@ private Q_SLOTS:
         QCOMPARE(recorded.at(1).at(0).value<SessionRecord>().id, id);
     }
 
+    void extraTimeRefusedTwiceIsStoredOnceWithTheLatestEnd()
+    {
+        QSignalSpy recorded(recorder.get(), &SessionRecorder::workSessionRecorded);
+        QSignalSpy failing(recorder.get(), &SessionRecorder::saveFailingChanged);
+        recorder->setRetryIntervalForTesting(60 * 60 * 1000); // only the phase ends try
+        engine->start();
+        elapse(25 * 60);
+        const qint64 id = all().at(0).id;
+        QCOMPARE(recorded.size(), 1);
+
+        failSessionUpdates(true);
+        for (int i = 0; i < 2; ++i) {
+            QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("Cannot update session")));
+            QVERIFY(engine->continueFinished());
+            elapse(5 * 60);
+            QVERIFY(recorder->isSaveFailing());
+            QCOMPARE(recorder->lastWorkSessionId(), id);
+        }
+        QCOMPARE(failing.size(), 1);
+        QCOMPARE(all().at(0).durationSec, 25 * 60);
+
+        failSessionUpdates(false);
+        recorder->storeBeforeQuit();
+        QVERIFY(!recorder->isSaveFailing());
+        QCOMPARE(failing.size(), 2);
+        const QList<SessionRecord> r = all();
+        QCOMPARE(r.size(), 1);
+        QCOMPARE(r.at(0).id, id);
+        QCOMPARE(r.at(0).durationSec, 35 * 60);
+        // The second end took the place of the first: the row is updated, and announced, once.
+        QCOMPARE(recorded.size(), 2);
+        QCOMPARE(recorded.at(1).at(0).value<SessionRecord>().durationSec, 35 * 60);
+    }
+
     void extraTimeWaitingForADeletedSessionIsDropped()
     {
         recorder->setRetryIntervalForTesting(30);
@@ -386,6 +420,43 @@ private Q_SLOTS:
         QCOMPARE(r.at(0).kind, SessionKind::Work);
         QCOMPARE(r.at(1).kind, SessionKind::ShortBreak);
         QCOMPARE(workRecorded.count(), 1); // the calendar still hears about it
+    }
+
+    void aRefusedPhaseDoesNotKeepTheRowOfTheOneBefore()
+    {
+        recorder->setRetryIntervalForTesting(60 * 60 * 1000);
+        engine->start();
+        elapse(25 * 60);
+        const qint64 workId = all().at(0).id;
+        QCOMPARE(recorder->lastWorkSessionId(), workId);
+
+        // A refused break leaves the work phase's row alone, for its note and when taken up again.
+        failSessionInserts(true);
+        engine->start();
+        elapse(5 * 60);
+        QVERIFY(recorder->isSaveFailing());
+        QCOMPARE(recorder->lastWorkSessionId(), workId);
+        QVERIFY(engine->continueFinished());
+        elapse(5 * 60);
+        QCOMPARE(all().size(), 1);
+        QCOMPARE(all().at(0).durationSec, 25 * 60);
+
+        // A refused work phase has no row yet: a note must not go to the one before.
+        engine->start();
+        elapse(25 * 60);
+        QCOMPARE(recorder->lastWorkSessionId(), -1);
+        QVERIFY(SessionRecorder::isUnsavedNoteTarget(recorder->noteTargetId()));
+
+        failSessionInserts(false);
+        recorder->storeBeforeQuit();
+        QVERIFY(!recorder->isSaveFailing());
+        const QList<SessionRecord> r = all();
+        QCOMPARE(r.size(), 3);
+        QCOMPARE(r.at(0).id, workId);
+        QCOMPARE(r.at(1).kind, SessionKind::ShortBreak);
+        QCOMPARE(r.at(1).durationSec, 10 * 60);
+        QCOMPARE(r.at(2).kind, SessionKind::Work);
+        QCOMPARE(recorder->lastWorkSessionId(), r.at(2).id);
     }
 
     void refusedSessionsGoInBeforeTheNextOne()

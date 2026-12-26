@@ -45,7 +45,7 @@ SessionRecorder::SessionRecorder(TimerEngine *engine, PresetModel *presets, Sess
     connect(&m_retryTimer, &QTimer::timeout, this, &SessionRecorder::storeUnsaved);
 }
 
-bool SessionRecorder::store(const SessionRecord &record)
+bool SessionRecorder::store(const SessionRecord &record, bool late)
 {
     if (record.id > 0) {
         // A phase taken up again: its row gets the new end.
@@ -63,10 +63,10 @@ bool SessionRecorder::store(const SessionRecord &record)
     if (!m_repository->insert(record, &id)) {
         return false;
     }
-    if (record.kind == SessionKind::Work && record.startedAtMs > 1) {
+    if (late && record.kind == SessionKind::Work && record.startedAtMs > 1) {
         m_storedLate.insert(record.startedAtMs, id);
     }
-    // The phase that ended last, stored only now by a retry: a phase taken up again updates this row.
+    // The phase that ended last, stored now or by a retry: a phase taken up again updates this row.
     if (record.startedAtMs == m_lastEndedStartMs && record.kind == m_lastEndedKind) {
         m_lastSessionId = id;
         if (record.kind == SessionKind::Work) {
@@ -129,20 +129,33 @@ void SessionRecorder::storeEnded(const SessionRecord &record, qint64 activeMs)
         return;
     }
     storeUnsaved();
-    if (isSaveFailing() || !store(record)) {
-        const bool wasFailing = isSaveFailing();
+    storeOrKeep(record);
+}
+
+void SessionRecorder::storeOrKeep(const SessionRecord &record)
+{
+    const bool wasFailing = isSaveFailing();
+    if (!wasFailing && store(record, false)) {
+        return;
+    }
+    const auto same = std::find_if(m_unsaved.begin(), m_unsaved.end(), [&record](const SessionRecord &r) {
+        return record.id > 0 && r.id == record.id;
+    });
+    if (same != m_unsaved.end()) {
+        *same = record; // the latest end of that row is the one to store
+    } else {
         m_unsaved.append(record);
-        m_retryTimer.start();
-        if (!wasFailing) {
-            Q_EMIT saveFailingChanged();
-        }
+    }
+    m_retryTimer.start();
+    if (!wasFailing) {
+        Q_EMIT saveFailingChanged();
     }
 }
 
 void SessionRecorder::storeUnsaved()
 {
     const bool wasFailing = isSaveFailing();
-    while (!m_unsaved.isEmpty() && store(m_unsaved.first())) {
+    while (!m_unsaved.isEmpty() && store(m_unsaved.first(), true)) {
         m_unsaved.removeFirst();
     }
     if (isSaveFailing()) {
@@ -254,19 +267,7 @@ void SessionRecorder::onSessionEnded(TimerEngine::Phase phase,
             m_lastWorkSessionId = reopenedId;
         }
         storeUnsaved();
-        if (isSaveFailing() || !store(record)) {
-            const bool wasFailing = isSaveFailing();
-            const auto same = std::find_if(m_unsaved.begin(), m_unsaved.end(), [reopenedId](const SessionRecord &r) { return r.id == reopenedId; });
-            if (same != m_unsaved.end()) {
-                *same = record; // the latest end of that row is the one to store
-            } else {
-                m_unsaved.append(record);
-            }
-            m_retryTimer.start();
-            if (!wasFailing) {
-                Q_EMIT saveFailingChanged();
-            }
-        }
+        storeOrKeep(record);
         return;
     }
     if (reopenedUnsaved && !m_unsaved.isEmpty() && m_unsaved.last().startedAtMs == record.startedAtMs) {
@@ -277,26 +278,12 @@ void SessionRecorder::onSessionEnded(TimerEngine::Phase phase,
 
     // Older sessions that could not be stored go first, so the history stays in order.
     storeUnsaved();
-    qint64 id = -1;
-    const bool inserted = !isSaveFailing() && m_repository->insert(record, &id);
+    // No row until store() gives it one: neither a note nor extra time may reach the phase before.
+    m_lastSessionId = -1;
     if (isWork) {
-        m_lastWorkSessionId = inserted ? id : -1;
+        m_lastWorkSessionId = -1;
     }
-    m_lastSessionId = inserted ? id : -1;
-    if (inserted) {
-        Q_EMIT sessionRecorded();
-        if (isWork && completed) {
-            record.id = id;
-            Q_EMIT workSessionRecorded(record);
-        }
-        return;
-    }
-    const bool wasFailing = isSaveFailing();
-    m_unsaved.append(record);
-    m_retryTimer.start();
-    if (!wasFailing) {
-        Q_EMIT saveFailingChanged();
-    }
+    storeOrKeep(record);
 }
 
 void SessionRecorder::connectQuit(QCoreApplication *app, TimerEngine *engine, SessionRecorder *recorder,
