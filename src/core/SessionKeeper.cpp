@@ -30,19 +30,6 @@ bool phaseFromName(const QString &name, TimerEngine::Phase *phase)
     }
     return false;
 }
-
-SessionKind kindFor(TimerEngine::Phase phase)
-{
-    switch (phase) {
-    case TimerEngine::Phase::Work:
-        return SessionKind::Work;
-    case TimerEngine::Phase::ShortBreak:
-        return SessionKind::ShortBreak;
-    case TimerEngine::Phase::LongBreak:
-        return SessionKind::LongBreak;
-    }
-    return SessionKind::Work;
-}
 } // namespace
 
 SessionKeeper::SessionKeeper(QObject *parent)
@@ -202,7 +189,7 @@ bool SessionKeeper::restore()
         // Ended where the last run left it, as stopping it then would have recorded it.
         if (m_recorder) {
             SessionRecord record;
-            record.kind = kindFor(phase);
+            record.kind = SessionRecorder::kindFor(phase);
             record.startedAtMs = startedAtMs;
             record.endedAtMs = savedAtMs;
             record.durationSec = int((plannedMs - remainingMs + 500) / 1000);

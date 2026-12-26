@@ -42,6 +42,9 @@ public:
 
     SessionRecorder(TimerEngine *engine, PresetModel *presets, SessionRepository *repository, QObject *parent = nullptr);
 
+    /// The kind of session a phase is recorded as.
+    static SessionKind kindFor(TimerEngine::Phase phase);
+
     /// Row id of the most recently ended Work phase, or -1 if that phase was not recorded
     /// (too short, or the insert failed) or no Work phase has ended yet. Breaks leave it as is,
     /// so a note typed during the following break still lands on the right session.
