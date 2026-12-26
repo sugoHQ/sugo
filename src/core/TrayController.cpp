@@ -310,14 +310,14 @@ void TrayController::refresh()
 
     const TrayStatus status = describeTray(m_engine->state(), m_engine->phase(), m_engine->remainingSeconds(),
                                            m_presets->currentPreset().name);
-    const int badgeStyle = m_settings ? m_settings->trayBadgeStyle() : 0;
+    const int badgeStyle = m_settings->trayBadgeStyle();
     const bool isWork = m_engine->phase() == TimerEngine::Phase::Work;
     const bool isPaused = m_engine->isPaused();
     // The ring is drawn in 1/16 degree steps; 1/200 of a turn is finer than any tray size shows.
     const int progressStep = status.badgeMinutes >= 0 ? qRound(m_engine->progress() * 200.0) : 0;
 
     // Repainting and sending pixmaps over D-Bus is costly: do it only when the picture changes.
-    const QString accent = m_settings ? m_settings->accentColor() : QString();
+    const QString accent = m_settings->accentColor();
     const QString iconKey = QStringLiteral("%1/%2/%3/%4/%5/%6")
                                 .arg(status.badgeMinutes)
                                 .arg(badgeStyle)
@@ -327,17 +327,15 @@ void TrayController::refresh()
                                 .arg(accent);
     if (iconKey != m_iconKey) {
         m_iconKey = iconKey;
-        m_badgeMinutes = status.badgeMinutes;
         // The phase colour, from the same shades the interface (TrayBadge.qml) reads; yellow
         // while paused, so a paused timer does not look like a running one.
         const QColor primary = isPaused ? TrayIconStyle::pausedBadgeColor(accent)
                                : isWork ? TrayIconStyle::workBadgeColor(accent)
                                         : TrayIconStyle::breakBadgeColor(accent);
-        const QIcon icon = trayIcon(m_badgeMinutes, badgeStyle, progressStep / 200.0, isPaused,
-                                    primary);
+        const QIcon icon = trayIcon(status.badgeMinutes, badgeStyle, progressStep / 200.0, isPaused, primary);
         m_item->setIcon(icon);
     }
-    const QString toolTip = status.toolTipText.isEmpty() ? status.toolTipTitle : status.toolTipTitle + QLatin1Char('\n') + status.toolTipText;
+    const QString toolTip = status.toolTipTitle + QLatin1Char('\n') + status.toolTipText;
     if (toolTip != m_toolTip) {
         m_toolTip = toolTip;
         m_item->setToolTip(toolTip);

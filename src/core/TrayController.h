@@ -74,7 +74,6 @@ private:
     QAction *m_statusAction = nullptr;
     QAction *m_windowAction = nullptr;
     QString m_menuKey;         ///< State the status line and the visibility were last set for.
-    int m_badgeMinutes = -1;   ///< Minutes the badge shows (-1 = none), for describeTray() callers.
     QString m_iconKey;         ///< Everything the drawn icon depends on; empty forces the next draw.
     QString m_toolTip;         ///< The tooltip last sent, so unchanged text is not resent.
 };
