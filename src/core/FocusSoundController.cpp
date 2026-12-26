@@ -316,6 +316,17 @@ FocusSoundController::FocusSoundController(QObject *parent)
 
     m_stopTimer.setSingleShot(true);
     connect(&m_stopTimer, &QTimer::timeout, this, &FocusSoundController::discardOutput);
+
+    m_restartTimer.setSingleShot(true);
+    m_restartTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_restartTimer, &QTimer::timeout, this, [this]() {
+        // Only if the sound is still wanted by now.
+        if (m_previewing) {
+            startPlayback();
+        } else {
+            updatePlayback();
+        }
+    });
 }
 
 FocusSoundController::~FocusSoundController()
@@ -397,10 +408,13 @@ void FocusSoundController::stopPreview()
         m_previewTimer.stop();
         m_previewing = false;
         m_previewMode = 0;
+        m_restarts = 0; // those a failing preview used up are not missing to the work phase
         // Stops the player unless a work phase wants it to go on.
         const bool shouldPlay = m_engine && m_engine->state() == TimerEngine::State::Working && m_mode > 0;
         if (!shouldPlay) {
             stopPlayback();
+        } else if (!m_output && !m_restartTimer.isActive()) {
+            restartPlayback(kRestartDelayMs); // the preview had given up
         }
     }
 }
@@ -437,6 +451,7 @@ void FocusSoundController::play()
 void FocusSoundController::startPlayback()
 {
     discardOutput();
+    m_restartTimer.stop(); // this start takes the place of a restart still waiting
 
     // Players found unusable this session are passed over as if they were not installed.
     const Backend backend = m_forcedBackend.value_or(chooseBackend([this](const QString &program) {
@@ -521,17 +536,7 @@ void FocusSoundController::onPlayerFailed(const QString &unusableProgram)
 
 void FocusSoundController::restartPlayback(int delayMs)
 {
-    QTimer::singleShot(delayMs, this, [this]() {
-        if (m_output) {
-            return;
-        }
-        // Only if the sound is still wanted by then.
-        if (m_previewing) {
-            startPlayback();
-        } else {
-            updatePlayback();
-        }
-    });
+    m_restartTimer.start(delayMs);
 }
 
 void FocusSoundController::stopPlayback()
