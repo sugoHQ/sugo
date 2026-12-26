@@ -94,11 +94,11 @@ public:
     bool isChecking() const { return m_status == Status::Checking; }
     bool hasUpdate() const { return m_status == Status::UpdateAvailable; }
     QString currentVersion() const;
-    QString latestVersion() const { return m_latestVersion; }
-    QString releaseUrl() const { return m_releaseUrl; }
+    QString latestVersion() const { return m_offer.version; }
+    QString releaseUrl() const { return m_offer.releaseUrl; }
     QString errorMessage() const { return m_errorMessage; }
     bool canInstall() const;
-    bool isInstallable() const { return m_status == Status::UpdateAvailable && canInstall() && !m_downloadUrl.isEmpty(); }
+    bool isInstallable() const { return m_status == Status::UpdateAvailable && canInstall() && !m_offer.downloadUrl.isEmpty(); }
     qreal progress() const { return m_progress; }
 
     /// "stable" or "nightly"; anything else reads as "stable". Only a copy that installs updates
@@ -165,6 +165,20 @@ Q_SIGNALS:
     void installFinished(bool ok, const QString &stage);
 
 private:
+    /// What a feed offers: a version, its page and, when it can be installed from here, its download.
+    struct Offer {
+        QString version;
+        QString releaseUrl;
+        QString downloadUrl; ///< Empty: the update is only reported.
+        QByteArray sha256; ///< Lower-case hex.
+        qint64 size = 0;
+    };
+    struct FeedAnswer {
+        Status status; ///< UpToDate, UpdateAvailable or Error.
+        Offer offer; ///< With an Error, what could be read before it.
+        QString error;
+    };
+
     void setStatus(Status s);
     void fail(const QString &message);
     /// Reads the feed again while an update is offered; a newer one replaces it.
@@ -172,7 +186,7 @@ private:
     /// Fetches the channel's feed; `quiet` for refreshFoundUpdate().
     void requestFeed(bool quiet);
     void refreshed(QNetworkReply *reply);
-    void handleFeed(const QByteArray &data);
+    FeedAnswer readFeed(const QByteArray &data) const;
     void finishDownload(QNetworkReply *reply);
     void abortDownload();
     QNetworkAccessManager *network();
@@ -180,8 +194,7 @@ private:
     QString trustedDownloadUrl(const QString &url) const;
 
     Status m_status = Status::Idle;
-    QString m_latestVersion;
-    QString m_releaseUrl;
+    Offer m_offer; ///< What the last check found.
     QString m_errorMessage;
     QNetworkAccessManager *m_nam = nullptr;
     QPointer<QNetworkReply> m_reply; ///< The request in flight; replies of older requests are ignored.
@@ -196,12 +209,10 @@ private:
     int m_firstCheckDelayMs;
     int m_checkIntervalMs;
 
-    // The update the last check found, and its download.
-    QString m_downloadUrl;
     /// The public key (base64) that must have signed the download's entry; empty: not checked.
     QByteArray m_updatePublicKey;
-    QByteArray m_expectedSha256; ///< Lower-case hex.
-    qint64 m_expectedSize = 0;
+
+    // The download of the offer.
     std::unique_ptr<QSaveFile> m_saveFile;
     std::unique_ptr<QCryptographicHash> m_hash;
     qint64 m_received = 0;

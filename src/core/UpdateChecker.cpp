@@ -15,7 +15,6 @@
 #include <QNetworkRequest>
 #include <QRegularExpression>
 #include <QSaveFile>
-#include <QSignalBlocker>
 
 #include <algorithm>
 
@@ -240,7 +239,7 @@ void UpdateChecker::setChannel(const QString &channel)
         }
         m_status = Status::Idle; // reset() leaves a download alone
     }
-    m_downloadUrl.clear();
+    m_offer.downloadUrl.clear();
     reset();
 }
 
@@ -364,10 +363,8 @@ void UpdateChecker::checkForUpdates()
         return;
     }
 
-    m_latestVersion.clear();
-    m_releaseUrl.clear();
+    m_offer = {};
     m_errorMessage.clear();
-    m_downloadUrl.clear();
     setStatus(Status::Checking);
     requestFeed(false);
 }
@@ -405,7 +402,10 @@ void UpdateChecker::requestFeed(bool quiet)
         } else if (reply->error() != QNetworkReply::NoError) {
             fail(reply->errorString());
         } else {
-            handleFeed(reply->read(64 * 1024));
+            const FeedAnswer answer = readFeed(reply->read(64 * 1024));
+            m_offer = answer.offer;
+            m_errorMessage = answer.error;
+            setStatus(answer.status);
         }
     });
 }
@@ -415,52 +415,34 @@ void UpdateChecker::refreshed(QNetworkReply *reply)
     if (m_status != Status::UpdateAvailable || reply->error() != QNetworkReply::NoError) {
         return; // a failed refresh keeps the update found before
     }
-    const QString version = m_latestVersion;
-    const QString releaseUrl = m_releaseUrl;
-    const QString downloadUrl = m_downloadUrl;
-    const QByteArray sha256 = m_expectedSha256;
-    const qint64 size = m_expectedSize;
-    m_downloadUrl.clear();
-    {
-        // Quietly: a feed that cannot be read now must not show an error in passing.
-        const QSignalBlocker silent(this);
-        handleFeed(reply->read(64 * 1024));
+    const FeedAnswer answer = readFeed(reply->read(64 * 1024));
+    if (answer.status == Status::Error) {
+        return; // a feed that cannot be read now does not take back what a good one offered
     }
-    if (m_status == Status::Error) {
-        // A feed that cannot be read now does not take back what a good one offered.
-        m_latestVersion = version;
-        m_releaseUrl = releaseUrl;
-        m_downloadUrl = downloadUrl;
-        m_expectedSha256 = sha256;
-        m_expectedSize = size;
-        m_errorMessage.clear();
-        m_status = Status::UpdateAvailable; // as it was: nothing to announce
-        return;
-    }
+    m_offer = answer.offer;
+    m_status = answer.status;
     Q_EMIT statusChanged(); // still available (the version and the download may have changed), or up to date
 }
 
-void UpdateChecker::handleFeed(const QByteArray &data)
+UpdateChecker::FeedAnswer UpdateChecker::readFeed(const QByteArray &data) const
 {
+    Offer offer;
     QJsonParseError parseError;
     const QJsonDocument doc = QJsonDocument::fromJson(data, &parseError);
     if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
-        fail(i18n("Failed to parse release information."));
-        return;
+        return {Status::Error, offer, i18n("Failed to parse release information.")};
     }
 
     const QJsonObject feed = doc.object();
     const QString version = feed.value(QStringLiteral("version")).toString();
     if (!isPlausibleVersionTag(version)) {
-        fail(i18n("No version information found in release."));
-        return;
+        return {Status::Error, offer, i18n("No version information found in release.")};
     }
-    m_latestVersion = version;
-    m_releaseUrl = safeReleaseUrl(feed.value(QStringLiteral("page")).toString());
+    offer.version = version;
+    offer.releaseUrl = safeReleaseUrl(feed.value(QStringLiteral("page")).toString());
 
-    if (compareVersions(m_latestVersion, currentVersion()) <= 0) {
-        setStatus(Status::UpToDate);
-        return;
+    if (compareVersions(version, currentVersion()) <= 0) {
+        return {Status::UpToDate, offer, QString()};
     }
 
     if (canInstall()) {
@@ -472,41 +454,38 @@ void UpdateChecker::handleFeed(const QByteArray &data)
         if (!key.isEmpty()) {
             const QJsonValue entry = feed.value(key);
             if (entry.isUndefined() || entry.isNull()) {
-                setStatus(Status::UpdateAvailable);
-                return;
+                return {Status::UpdateAvailable, offer, QString()};
             }
             download = entry.toObject();
         }
         static const QRegularExpression sha256(QStringLiteral("^[0-9a-f]{64}$"));
+        const QString url = download.value(QStringLiteral("url")).toString();
+        const QString trustedUrl = trustedDownloadUrl(url);
         const QString hash = download.value(QStringLiteral("sha256")).toString().toLower();
         const qint64 size = download.value(QStringLiteral("size")).toInteger();
-        m_downloadUrl = trustedDownloadUrl(download.value(QStringLiteral("url")).toString());
-        if (m_downloadUrl.isEmpty() || !sha256.match(hash).hasMatch() || size <= 0 || size > kMaxDownloadSize) {
-            fail(i18n("The update information is incomplete."));
-            return;
+        if (trustedUrl.isEmpty() || !sha256.match(hash).hasMatch() || size <= 0 || size > kMaxDownloadSize) {
+            return {Status::Error, offer, i18n("The update information is incomplete.")};
         }
+        // The signature covers the address exactly as the feed writes it.
         if (!m_updatePublicKey.isEmpty()
-            && !UpdateSignature::verify(
-                m_updatePublicKey,
-                UpdateSignature::message(version, download.value(QStringLiteral("url")).toString(), hash, size),
-                download.value(QStringLiteral("signature")).toString())) {
+            && !UpdateSignature::verify(m_updatePublicKey, UpdateSignature::message(version, url, hash, size),
+                                        download.value(QStringLiteral("signature")).toString())) {
             // Whoever changed the feed could change the checksum too: not installed, but the
             // new version is still reported, with the link to its page.
             qWarning("The update feed's entry has no valid signature: the update is only reported");
-            m_downloadUrl.clear();
-            setStatus(Status::UpdateAvailable);
-            return;
+            return {Status::UpdateAvailable, offer, QString()};
         }
-        m_expectedSha256 = hash.toLatin1();
-        m_expectedSize = size;
+        offer.downloadUrl = trustedUrl;
+        offer.sha256 = hash.toLatin1();
+        offer.size = size;
     }
     // Never downloaded unasked: installUpdate() waits for the user's click.
-    setStatus(Status::UpdateAvailable);
+    return {Status::UpdateAvailable, offer, QString()};
 }
 
 void UpdateChecker::installUpdate()
 {
-    if (m_status != Status::UpdateAvailable || !canInstall() || m_downloadUrl.isEmpty()) {
+    if (m_status != Status::UpdateAvailable || !canInstall() || m_offer.downloadUrl.isEmpty()) {
         return;
     }
 
@@ -526,7 +505,7 @@ void UpdateChecker::installUpdate()
     Q_EMIT progressChanged();
     setStatus(Status::Downloading);
 
-    QNetworkRequest request{QUrl(m_downloadUrl)};
+    QNetworkRequest request{QUrl(m_offer.downloadUrl)};
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Sugo/%1").arg(currentVersion()));
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setTransferTimeout(60000); // without a byte for a minute
@@ -539,7 +518,7 @@ void UpdateChecker::installUpdate()
         }
         const QByteArray chunk = reply->readAll();
         m_received += chunk.size();
-        if (m_received > m_expectedSize) {
+        if (m_received > m_offer.size) {
             abortDownload();
             fail(i18n("The update is larger than announced."));
             Q_EMIT installFinished(false, QStringLiteral("verify"));
@@ -553,7 +532,7 @@ void UpdateChecker::installUpdate()
             Q_EMIT installFinished(false, QStringLiteral("write"));
             return;
         }
-        m_progress = qreal(m_received) / qreal(m_expectedSize);
+        m_progress = qreal(m_received) / qreal(m_offer.size);
         Q_EMIT progressChanged();
     });
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
@@ -577,7 +556,7 @@ void UpdateChecker::finishDownload(QNetworkReply *reply)
         Q_EMIT installFinished(false, QStringLiteral("download"));
         return;
     }
-    if (m_received != m_expectedSize || m_hash->result().toHex() != m_expectedSha256) {
+    if (m_received != m_offer.size || m_hash->result().toHex() != m_offer.sha256) {
         abortDownload();
         fail(i18n("The downloaded update is damaged; it was not installed."));
         Q_EMIT installFinished(false, QStringLiteral("verify"));
