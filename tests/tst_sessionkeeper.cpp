@@ -166,8 +166,16 @@ private Q_SLOTS:
         QCOMPARE(engine->completedCycles(), 1);
     }
 
+    void aShortBreakClosingTheSetComesBackAsSuch_data()
+    {
+        QTest::addColumn<bool>("longBreakAdded");
+        QTest::newRow("timer unchanged") << false;
+        QTest::newRow("long break added meanwhile") << true;
+    }
+
     void aShortBreakClosingTheSetComesBackAsSuch()
     {
+        QFETCH(bool, longBreakAdded);
         // Two rounds and no long break: the second short break closes the set.
         presets->setCurrentUuid(presets->create({{QStringLiteral("name"), QStringLiteral("Two rounds")},
                                                  {QStringLiteral("cyclesBeforeLong"), 2},
@@ -179,6 +187,10 @@ private Q_SLOTS:
         elapse(25 * 60);
         engine->start(); // the closing short break
         elapse(60);
+        if (longBreakAdded) {
+            presets->update(presets->currentUuid(), {{QStringLiteral("longBreakSeconds"), 15 * 60}});
+            QCOMPARE(engine->longBreakSeconds(), 15 * 60);
+        }
         QVERIFY(keeper->keepForQuit());
 
         startRun();

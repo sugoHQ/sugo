@@ -153,6 +153,10 @@ public:
     qint64 plannedMs() const { return isActive() ? m_plannedMs : durationMs(m_phase); }
     qint64 remainingMs() const;
     QDateTime phaseStartedAt() const { return m_startWall; }
+    /// Whether phase() is the break that ends the set: the long one or, without a long break, the
+    /// short one after the last work phase. The cycles are reset when it is over. Decided when the
+    /// break comes up: editing the timer meanwhile does not change it.
+    bool closesSet() const { return m_phase == Phase::LongBreak || m_shortBreakClosesSet; }
     bool isContinuable() const;
     Phase finishedPhase() const { return m_reopen.phase; }
 
@@ -184,8 +188,10 @@ public Q_SLOTS:
 
     /// Puts back, paused, a phase an earlier run of Sugo left under way (SessionKeeper): the same
     /// session, started at `startedAt`, with `remainingMs` of its `plannedMs` left and `cycles`
-    /// work phases done in the set. Only while Idle; false otherwise or for impossible values.
-    bool restorePaused(TimerEngine::Phase phase, qint64 plannedMs, qint64 remainingMs, const QDateTime &startedAt, int cycles);
+    /// work phases done in the set; `closesSet` is what closesSet() was. Only while Idle; false
+    /// otherwise or for impossible values.
+    bool restorePaused(TimerEngine::Phase phase, qint64 plannedMs, qint64 remainingMs, const QDateTime &startedAt, int cycles,
+                       bool closesSet = false);
 
     /// Adds `seconds` to the active phase; while Idle right after a phase elapsed, takes that one
     /// up again (continueFinished()). False if there is nothing to extend or the phase is at its
@@ -242,9 +248,6 @@ private:
     qint64 durationMs(Phase phase) const;
     static State stateFor(Phase phase);
 
-    /// Whether `phase` is the break that ends the set: the long one or, without a long break, the
-    /// short one after the last work phase. The cycles are reset when it is over.
-    bool closesSet(Phase phase) const;
     /// The phase that really runs in place of `phase`: a zero long break becomes a short break
     /// (which then closes the set), a zero break becomes Work (resetting the cycles if it closed it).
     Phase phaseToRun(Phase phase);
@@ -280,6 +283,7 @@ private:
     State m_state = State::Idle;
     Phase m_phase = Phase::Work;
     int m_completedCycles = 0;
+    bool m_shortBreakClosesSet = false; ///< the short break took the long one's place (closesSet())
 
     // Active phase bookkeeping.
     qint64 m_plannedMs = 0;
@@ -307,6 +311,7 @@ private:
         qint64 startMonoMs = 0;
         qint64 endMonoMs = 0;
         int cycles = 0;
+        bool shortBreakClosesSet = false;
     };
     Reopen m_reopen;
     QTimer m_reopenExpiry;

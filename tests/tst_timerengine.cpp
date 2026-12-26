@@ -631,6 +631,95 @@ private Q_SLOTS:
         QCOMPARE(engine->completedCycles(), 1);
     }
 
+    void editingTheTimerDuringTheClosingShortBreakStillEndsTheSet_data()
+    {
+        QTest::addColumn<int>("cycles");
+        QTest::addColumn<int>("longBreak");
+        QTest::addColumn<bool>("running");
+        QTest::addColumn<bool>("takenUpAgain");
+        for (const bool running : {false, true}) {
+            for (const bool again : {false, true}) {
+                const auto row = [&](const char *edit, int cycles, int longBreak) {
+                    QTest::addRow("%s, %s%s", edit, running ? "running" : "waiting", again ? ", taken up again" : "")
+                        << cycles << longBreak << running << again;
+                };
+                row("long break added", 2, 15 * 60);
+                row("more rounds", 4, 0);
+                row("more rounds and a long break", 4, 15 * 60);
+                row("no rounds", 0, 0);
+            }
+        }
+    }
+
+    void editingTheTimerDuringTheClosingShortBreakStillEndsTheSet()
+    {
+        QFETCH(int, cycles);
+        QFETCH(int, longBreak);
+        QFETCH(bool, running);
+        QFETCH(bool, takenUpAgain);
+        engine->setCyclesBeforeLong(2);
+        engine->setLongBreakSeconds(0);
+        engine->start();
+        elapse(60);
+        engine->skip();  // work 1 -> short break
+        engine->skip();  // -> work 2
+        elapse(25 * 60); // the closing short break waits
+        QCOMPARE(engine->phase(), Phase::ShortBreak);
+        if (running) {
+            engine->start();
+        }
+        // An edited timer reaches the engine without a reset (TimerBinding).
+        engine->setLongBreakSeconds(longBreak);
+        engine->setCyclesBeforeLong(cycles);
+        engine->start();
+        elapse(5 * 60);
+        QCOMPARE(engine->phase(), Phase::Work);
+        QCOMPARE(engine->completedCycles(), 0);
+        if (takenUpAgain) {
+            QVERIFY(engine->continueFinished());
+            QCOMPARE(engine->phase(), Phase::ShortBreak);
+            QCOMPARE(engine->completedCycles(), 2);
+            elapse(5 * 60);
+            QCOMPARE(engine->phase(), Phase::Work);
+            QCOMPARE(engine->completedCycles(), 0);
+        }
+        // The first work of a new set.
+        engine->start();
+        elapse(25 * 60);
+        QCOMPARE(engine->phase(), Phase::ShortBreak);
+        QCOMPARE(engine->completedCycles(), 1);
+    }
+
+    void fewerRoundsDuringAnOrdinaryShortBreakDoNotEndTheSet_data()
+    {
+        QTest::addColumn<int>("longBreak");
+        QTest::addColumn<Phase>("closing");
+        QTest::newRow("long break") << 15 * 60 << Phase::LongBreak;
+        QTest::newRow("no long break") << 0 << Phase::ShortBreak;
+    }
+
+    void fewerRoundsDuringAnOrdinaryShortBreakDoNotEndTheSet()
+    {
+        QFETCH(int, longBreak);
+        QFETCH(Phase, closing);
+        engine->setLongBreakSeconds(longBreak);
+        engine->start();
+        elapse(25 * 60);
+        QCOMPARE(engine->phase(), Phase::ShortBreak);
+        engine->setCyclesBeforeLong(1);
+        engine->start();
+        elapse(5 * 60);
+        QCOMPARE(engine->completedCycles(), 1);
+        // The next work brings the break that closes the set.
+        engine->start();
+        elapse(25 * 60);
+        QCOMPARE(engine->phase(), closing);
+        engine->start();
+        elapse(15 * 60);
+        QCOMPARE(engine->phase(), Phase::Work);
+        QCOMPARE(engine->completedCycles(), 0);
+    }
+
     void bothBreaksZeroGoesStraightBackToWork()
     {
         engine->setCyclesBeforeLong(2);

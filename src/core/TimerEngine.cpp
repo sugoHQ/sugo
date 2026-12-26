@@ -232,7 +232,7 @@ void TimerEngine::startCustomWork(int seconds)
     if (m_state != State::Idle && !finished) {
         emitSessionEnded(false, m_clock->monotonicMs());
     }
-    if (closesSet(m_phase)) {
+    if (closesSet()) {
         // The break it replaces closes the set, as skipping it does: otherwise this work would
         // count as one more cycle and bring another closing break.
         setCycles(0);
@@ -298,6 +298,7 @@ bool TimerEngine::continueFinished(int seconds, ExtendSource source)
     m_ticker.stop();
     dropReopen();
     setCycles(reopen.cycles);
+    m_shortBreakClosesSet = reopen.shortBreakClosesSet;
     m_plannedMs = reopen.plannedMs + added;
     m_startWall = reopen.startWall;
     m_startMonoMs = reopen.startMonoMs;
@@ -344,7 +345,8 @@ void TimerEngine::updateExtendable()
     }
 }
 
-bool TimerEngine::restorePaused(Phase phase, qint64 plannedMs, qint64 remainingMs, const QDateTime &startedAt, int cycles)
+bool TimerEngine::restorePaused(Phase phase, qint64 plannedMs, qint64 remainingMs, const QDateTime &startedAt, int cycles,
+                                bool closesSet)
 {
     if (m_state != State::Idle || m_completing || plannedMs <= 0 || remainingMs <= 0 || remainingMs > plannedMs
         || plannedMs > maxDurationMs(phase) || !startedAt.isValid()) {
@@ -354,6 +356,7 @@ bool TimerEngine::restorePaused(Phase phase, qint64 plannedMs, qint64 remainingM
     dropReopen();
     setReopened(false);
     setCycles(std::clamp(cycles, 0, std::max(0, m_cyclesBeforeLong)));
+    m_shortBreakClosesSet = closesSet && phase == Phase::ShortBreak;
     m_plannedMs = plannedMs;
     m_remainingAtPauseMs = remainingMs;
     m_startWall = startedAt;
@@ -390,10 +393,11 @@ TimerEngine::Phase TimerEngine::phaseToRun(Phase phase)
         // No long break (or one set to 0 while it was pending): the ordinary break takes its
         // place and closes the set.
         phase = Phase::ShortBreak;
+        m_shortBreakClosesSet = true;
     }
     if (phase != Phase::Work && durationMs(phase) <= 0) {
         // A zero-length break means "no break": go straight back to work.
-        if (closesSet(phase)) {
+        if (m_shortBreakClosesSet) {
             setCycles(0);
         }
         phase = Phase::Work;
@@ -441,7 +445,8 @@ void TimerEngine::setIdle(Phase next)
 void TimerEngine::completePhase()
 {
     const Phase finished = m_phase;
-    Reopen reopen{true, finished, m_plannedMs, m_startWall, m_startMonoMs, m_deadlineMs, m_completedCycles};
+    Reopen reopen{true, finished, m_plannedMs, m_startWall, m_startMonoMs, m_deadlineMs, m_completedCycles,
+                  m_shortBreakClosesSet};
 
     m_ticker.stop();
     // The phase is still in its expired running state here: a listener's stop(), pause() or
@@ -500,13 +505,6 @@ void TimerEngine::emitSessionEnded(bool completed, qint64 endMonoMs)
     Q_EMIT sessionEnded(m_phase, m_startWall, endedAt, activeMs, m_plannedMs, completed);
 }
 
-bool TimerEngine::closesSet(Phase phase) const
-{
-    return phase == Phase::LongBreak
-        || (phase == Phase::ShortBreak && durationMs(Phase::LongBreak) <= 0 && m_cyclesBeforeLong > 0
-            && m_completedCycles >= m_cyclesBeforeLong);
-}
-
 TimerEngine::Phase TimerEngine::nextPhaseAfter(Phase finished)
 {
     switch (finished) {
@@ -516,7 +514,7 @@ TimerEngine::Phase TimerEngine::nextPhaseAfter(Phase finished)
                                                                                           : Phase::ShortBreak);
     case Phase::ShortBreak:
     case Phase::LongBreak:
-        if (closesSet(finished)) {
+        if (closesSet()) {
             setCycles(0);
         }
         return Phase::Work;
@@ -544,6 +542,7 @@ void TimerEngine::setPhase(Phase phase)
 
 void TimerEngine::setCycles(int cycles)
 {
+    m_shortBreakClosesSet = false; // it was about the count until now
     if (m_completedCycles != cycles) {
         m_completedCycles = cycles;
         Q_EMIT cyclesChanged();

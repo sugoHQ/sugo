@@ -146,6 +146,7 @@ bool SessionKeeper::write()
         {QStringLiteral("remainingMs"), m_engine->remainingMs()},
         {QStringLiteral("startedAtMs"), m_engine->phaseStartedAt().toMSecsSinceEpoch()},
         {QStringLiteral("cycles"), m_engine->completedCycles()},
+        {QStringLiteral("closesSet"), m_engine->closesSet()},
         {QStringLiteral("savedAtMs"), m_now().toMSecsSinceEpoch()},
     };
     QDir().mkpath(QFileInfo(m_path).absolutePath());
@@ -233,7 +234,7 @@ bool SessionKeeper::restore()
         m_presets->setCurrentUuid(uuid); // resets the idle timer to that timer's durations
     }
     if (!m_engine->restorePaused(phase, plannedMs, remainingMs, QDateTime::fromMSecsSinceEpoch(startedAtMs, QTimeZone::UTC),
-                                 cycles)) {
+                                 cycles, state.value(QStringLiteral("closesSet")).toBool())) {
         return false;
     }
     // The session keeps the timer name and category it began with.
