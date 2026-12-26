@@ -62,14 +62,29 @@ QDBusMessage lockedHintChanged(bool locked, const QString &path = kSessionPath)
     return signal;
 }
 
-// Disconnects the named connections when a test ends, failed or not: a data row that failed must
-// not hand its connections, to a bus already gone, to the next row.
+// ActiveChanged as the locker owning `interface` sends it when the screen locks or unlocks.
+QDBusMessage activeChanged(bool active,
+                           const QString &path = QStringLiteral("/org/freedesktop/ScreenSaver"),
+                           const QString &interface = QStringLiteral("org.freedesktop.ScreenSaver"))
+{
+    QDBusMessage signal = QDBusMessage::createSignal(path, interface, QStringLiteral("ActiveChanged"));
+    signal << active;
+    return signal;
+}
+
+// Opens a test's connections and disconnects them when the test ends, failed or not: a data row
+// that failed must not hand its connections, to a bus already gone, to the next row. Declare it
+// after the bus and before everything that uses the connections.
+//
+// It keeps names only: a copy of a connection would keep it open when a test disconnects it by
+// name to make a locker crash.
 class Connections
 {
 public:
-    explicit Connections(QStringList names)
-        : m_names(std::move(names))
+    QDBusConnection open(const PrivateDBus &bus, const QString &name)
     {
+        m_names << name;
+        return QDBusConnection::connectToBus(bus.address(), name);
     }
     ~Connections()
     {
@@ -432,32 +447,22 @@ private Q_SLOTS:
         if (!bus.start()) {
             QSKIP("dbus-daemon is not available");
         }
-        QDBusConnection session = QDBusConnection::connectToBus(bus.address(), QStringLiteral("watcher-session"));
-        QDBusConnection impostor = QDBusConnection::connectToBus(bus.address(), QStringLiteral("impostor"));
-        QDBusConnection screenSaver = QDBusConnection::connectToBus(bus.address(), QStringLiteral("screen-saver"));
+        Connections connections;
+        QDBusConnection session = connections.open(bus, QStringLiteral("watcher-session"));
+        QDBusConnection impostor = connections.open(bus, QStringLiteral("impostor"));
+        QDBusConnection screenSaver = connections.open(bus, QStringLiteral("screen-saver"));
         QVERIFY(screenSaver.registerService(QStringLiteral("org.freedesktop.ScreenSaver")));
 
         ScreenLockWatcher lockWatcher(session);
         lockWatcher.attach(engine.get(), settings.get());
         engine->start();
-        const auto lockSignal = [] {
-            QDBusMessage signal = QDBusMessage::createSignal(QStringLiteral("/org/freedesktop/ScreenSaver"),
-                                                             QStringLiteral("org.freedesktop.ScreenSaver"),
-                                                             QStringLiteral("ActiveChanged"));
-            signal << true;
-            return signal;
-        };
 
-        QVERIFY(impostor.send(lockSignal()));
+        QVERIFY(impostor.send(activeChanged(true)));
         flush(impostor, session);
         QCOMPARE(engine->state(), TimerEngine::State::Working);
 
-        QVERIFY(screenSaver.send(lockSignal()));
+        QVERIFY(screenSaver.send(activeChanged(true)));
         QTRY_COMPARE(engine->state(), TimerEngine::State::Paused);
-
-        for (const auto &name : {QStringLiteral("watcher-session"), QStringLiteral("impostor"), QStringLiteral("screen-saver")}) {
-            QDBusConnection::disconnectFromBus(name);
-        }
 #endif
     }
 
@@ -470,8 +475,11 @@ private Q_SLOTS:
         if (!bus.start()) {
             QSKIP("dbus-daemon is not available");
         }
-        QDBusConnection session = QDBusConnection::connectToBus(bus.address(), QStringLiteral("gnome-session"));
-        QDBusConnection gnomeShell = QDBusConnection::connectToBus(bus.address(), QStringLiteral("gnome-shell"));
+        const QString interface = QStringLiteral("org.gnome.ScreenSaver");
+        const QString path = QStringLiteral("/org/gnome/ScreenSaver");
+        Connections connections;
+        QDBusConnection session = connections.open(bus, QStringLiteral("gnome-session"));
+        QDBusConnection gnomeShell = connections.open(bus, QStringLiteral("gnome-shell"));
         // GNOME announces locks on its own name only, never on org.freedesktop.ScreenSaver.
         QVERIFY(gnomeShell.registerService(QStringLiteral("org.gnome.ScreenSaver")));
 
@@ -479,23 +487,13 @@ private Q_SLOTS:
         lockWatcher.attach(engine.get(), settings.get());
         QSignalSpy unlockSpy(&lockWatcher, &ScreenLockWatcher::screenUnlockedAfterPause);
         engine->start();
-        const auto activeChanged = [](bool active) {
-            QDBusMessage signal = QDBusMessage::createSignal(QStringLiteral("/org/gnome/ScreenSaver"),
-                                                             QStringLiteral("org.gnome.ScreenSaver"),
-                                                             QStringLiteral("ActiveChanged"));
-            signal << active;
-            return signal;
-        };
 
-        QVERIFY(gnomeShell.send(activeChanged(true)));
+        QVERIFY(gnomeShell.send(activeChanged(true, path, interface)));
         QTRY_COMPARE(engine->state(), TimerEngine::State::Paused);
         QVERIFY(lockWatcher.isPausedByScreenLock());
 
-        QVERIFY(gnomeShell.send(activeChanged(false)));
+        QVERIFY(gnomeShell.send(activeChanged(false, path, interface)));
         QTRY_COMPARE(unlockSpy.count(), 1);
-
-        QDBusConnection::disconnectFromBus(QStringLiteral("gnome-shell"));
-        QDBusConnection::disconnectFromBus(QStringLiteral("gnome-session"));
 #endif
     }
 
@@ -508,22 +506,16 @@ private Q_SLOTS:
         if (!bus.start()) {
             QSKIP("dbus-daemon is not available");
         }
-        QDBusConnection session = QDBusConnection::connectToBus(bus.address(), QStringLiteral("restart-session"));
-        const auto locked = [] {
-            QDBusMessage signal = QDBusMessage::createSignal(QStringLiteral("/org/freedesktop/ScreenSaver"),
-                                                             QStringLiteral("org.freedesktop.ScreenSaver"),
-                                                             QStringLiteral("ActiveChanged"));
-            signal << true;
-            return signal;
-        };
+        Connections connections;
+        QDBusConnection session = connections.open(bus, QStringLiteral("restart-session"));
 
         ScreenLockWatcher lockWatcher(session);
         lockWatcher.attach(engine.get(), settings.get());
         engine->start();
         {
-            QDBusConnection locker = QDBusConnection::connectToBus(bus.address(), QStringLiteral("locker"));
+            QDBusConnection locker = connections.open(bus, QStringLiteral("locker"));
             QVERIFY(locker.registerService(QStringLiteral("org.freedesktop.ScreenSaver")));
-            QVERIFY(locker.send(locked()));
+            QVERIFY(locker.send(activeChanged(true)));
             QTRY_COMPARE(engine->state(), TimerEngine::State::Paused);
         }
         engine->resume();
@@ -535,14 +527,11 @@ private Q_SLOTS:
         QDBusConnection::disconnectFromBus(QStringLiteral("locker"));
         // The bus may handle the new owner's request before the old connection's end.
         QVERIFY(nameReleased(session, QStringLiteral("org.freedesktop.ScreenSaver")));
-        QDBusConnection restarted = QDBusConnection::connectToBus(bus.address(), QStringLiteral("locker-restarted"));
+        QDBusConnection restarted = connections.open(bus, QStringLiteral("locker-restarted"));
         QVERIFY(restarted.registerService(QStringLiteral("org.freedesktop.ScreenSaver")));
-        QVERIFY(restarted.send(locked()));
+        QVERIFY(restarted.send(activeChanged(true)));
         QTRY_COMPARE(engine->state(), TimerEngine::State::Paused);
         QVERIFY(lockWatcher.isPausedByScreenLock());
-
-        QDBusConnection::disconnectFromBus(QStringLiteral("locker-restarted"));
-        QDBusConnection::disconnectFromBus(QStringLiteral("restart-session"));
 #endif
     }
 
@@ -555,14 +544,8 @@ private Q_SLOTS:
         if (!bus.start()) {
             QSKIP("dbus-daemon is not available");
         }
-        QDBusConnection session = QDBusConnection::connectToBus(bus.address(), QStringLiteral("gone-session"));
-        const auto activeChanged = [](bool active) {
-            QDBusMessage signal = QDBusMessage::createSignal(QStringLiteral("/org/freedesktop/ScreenSaver"),
-                                                             QStringLiteral("org.freedesktop.ScreenSaver"),
-                                                             QStringLiteral("ActiveChanged"));
-            signal << active;
-            return signal;
-        };
+        Connections connections;
+        QDBusConnection session = connections.open(bus, QStringLiteral("gone-session"));
 
         ScreenLockWatcher lockWatcher(session);
         lockWatcher.attach(engine.get(), settings.get());
@@ -570,7 +553,7 @@ private Q_SLOTS:
         QSignalSpy unlockSpy(&lockWatcher, &ScreenLockWatcher::screenUnlockedAfterPause);
         engine->start();
         {
-            QDBusConnection locker = QDBusConnection::connectToBus(bus.address(), QStringLiteral("gone-locker"));
+            QDBusConnection locker = connections.open(bus, QStringLiteral("gone-locker"));
             QVERIFY(locker.registerService(QStringLiteral("org.freedesktop.ScreenSaver")));
             QVERIFY(locker.send(activeChanged(true)));
             QTRY_COMPARE(engine->state(), TimerEngine::State::Paused);
@@ -586,7 +569,7 @@ private Q_SLOTS:
         QCOMPARE(pauseSpy.count(), 1);
 
         // The locker that replaces it reports an unlock of its own: already told.
-        QDBusConnection restarted = QDBusConnection::connectToBus(bus.address(), QStringLiteral("gone-restarted"));
+        QDBusConnection restarted = connections.open(bus, QStringLiteral("gone-restarted"));
         QVERIFY(restarted.registerService(QStringLiteral("org.freedesktop.ScreenSaver")));
         QVERIFY(restarted.send(activeChanged(false)));
         flush(restarted, session);
@@ -602,9 +585,6 @@ private Q_SLOTS:
         QTRY_COMPARE(unlockSpy.count(), 2);
         QCOMPARE(engine->state(), TimerEngine::State::Paused);
         QCOMPARE(pauseSpy.count(), 1);
-
-        QDBusConnection::disconnectFromBus(QStringLiteral("gone-restarted"));
-        QDBusConnection::disconnectFromBus(QStringLiteral("gone-session"));
 #endif
     }
 
@@ -619,19 +599,15 @@ private Q_SLOTS:
         }
         const QString name = QStringLiteral("org.freedesktop.ScreenSaver");
         const QString path = QStringLiteral("/org/freedesktop/ScreenSaver");
-        QDBusConnection session = QDBusConnection::connectToBus(bus.address(), QStringLiteral("asked-session"));
-        const auto activeChanged = [&](bool active) {
-            QDBusMessage signal = QDBusMessage::createSignal(path, name, QStringLiteral("ActiveChanged"));
-            signal << active;
-            return signal;
-        };
+        Connections connections;
+        QDBusConnection session = connections.open(bus, QStringLiteral("asked-session"));
 
         ScreenLockWatcher lockWatcher(session);
         lockWatcher.attach(engine.get(), settings.get());
         QSignalSpy unlockSpy(&lockWatcher, &ScreenLockWatcher::screenUnlockedAfterPause);
         engine->start();
         {
-            QDBusConnection locker = QDBusConnection::connectToBus(bus.address(), QStringLiteral("asked-locker"));
+            QDBusConnection locker = connections.open(bus, QStringLiteral("asked-locker"));
             QVERIFY(locker.registerService(name));
             QVERIFY(locker.send(activeChanged(true)));
             QTRY_COMPARE(engine->state(), TimerEngine::State::Paused);
@@ -643,7 +619,7 @@ private Q_SLOTS:
 
         // It comes back with the screen locked and says nothing: asked, it answers it is locked.
         FakeLocker stillLocked(true);
-        QDBusConnection restarted = QDBusConnection::connectToBus(bus.address(), QStringLiteral("asked-restarted"));
+        QDBusConnection restarted = connections.open(bus, QStringLiteral("asked-restarted"));
         QVERIFY(restarted.registerObject(path, &stillLocked, QDBusConnection::ExportAllSlots));
         QVERIFY(restarted.registerService(name));
         QTRY_COMPARE(engine->state(), TimerEngine::State::Paused);
@@ -652,9 +628,6 @@ private Q_SLOTS:
 
         QVERIFY(restarted.send(activeChanged(false)));
         QTRY_COMPARE(unlockSpy.count(), 1);
-
-        QDBusConnection::disconnectFromBus(QStringLiteral("asked-restarted"));
-        QDBusConnection::disconnectFromBus(QStringLiteral("asked-session"));
 #endif
     }
 
@@ -667,13 +640,14 @@ private Q_SLOTS:
         if (!bus.start()) {
             QSKIP("dbus-daemon is not available");
         }
-        QDBusConnection session = QDBusConnection::connectToBus(bus.address(), QStringLiteral("unlocked-session"));
+        Connections connections;
+        QDBusConnection session = connections.open(bus, QStringLiteral("unlocked-session"));
         ScreenLockWatcher lockWatcher(session);
         lockWatcher.attach(engine.get(), settings.get());
         engine->start();
 
         FakeLocker unlocked(false);
-        QDBusConnection locker = QDBusConnection::connectToBus(bus.address(), QStringLiteral("unlocked-locker"));
+        QDBusConnection locker = connections.open(bus, QStringLiteral("unlocked-locker"));
         QVERIFY(locker.registerObject(QStringLiteral("/org/freedesktop/ScreenSaver"), &unlocked, QDBusConnection::ExportAllSlots));
         QVERIFY(locker.registerService(QStringLiteral("org.freedesktop.ScreenSaver")));
         QTRY_COMPARE(unlocked.calls, 1);
@@ -681,9 +655,6 @@ private Q_SLOTS:
         flush(locker, session);
         QCOMPARE(engine->state(), TimerEngine::State::Working);
         QVERIFY(!lockWatcher.isPausedByScreenLock());
-
-        QDBusConnection::disconnectFromBus(QStringLiteral("unlocked-locker"));
-        QDBusConnection::disconnectFromBus(QStringLiteral("unlocked-session"));
 #endif
     }
 
@@ -696,16 +667,12 @@ private Q_SLOTS:
         if (!bus.start()) {
             QSKIP("dbus-daemon is not available");
         }
-        QDBusConnection session = QDBusConnection::connectToBus(bus.address(), QStringLiteral("proxy-session"));
-        QDBusConnection gnomeShell = QDBusConnection::connectToBus(bus.address(), QStringLiteral("proxy-gnome-shell"));
+        const QString interface = QStringLiteral("org.gnome.ScreenSaver");
+        const QString path = QStringLiteral("/org/gnome/ScreenSaver");
+        Connections connections;
+        QDBusConnection session = connections.open(bus, QStringLiteral("proxy-session"));
+        QDBusConnection gnomeShell = connections.open(bus, QStringLiteral("proxy-gnome-shell"));
         QVERIFY(gnomeShell.registerService(QStringLiteral("org.gnome.ScreenSaver")));
-        const auto activeChanged = [](bool active) {
-            QDBusMessage signal = QDBusMessage::createSignal(QStringLiteral("/org/gnome/ScreenSaver"),
-                                                             QStringLiteral("org.gnome.ScreenSaver"),
-                                                             QStringLiteral("ActiveChanged"));
-            signal << active;
-            return signal;
-        };
 
         ScreenLockWatcher lockWatcher(session);
         lockWatcher.attach(engine.get(), settings.get());
@@ -713,9 +680,9 @@ private Q_SLOTS:
         engine->start();
         {
             // On GNOME, gsd-screensaver-proxy owns org.freedesktop.ScreenSaver for Inhibit only.
-            QDBusConnection proxy = QDBusConnection::connectToBus(bus.address(), QStringLiteral("proxy"));
+            QDBusConnection proxy = connections.open(bus, QStringLiteral("proxy"));
             QVERIFY(proxy.registerService(QStringLiteral("org.freedesktop.ScreenSaver")));
-            QVERIFY(gnomeShell.send(activeChanged(true)));
+            QVERIFY(gnomeShell.send(activeChanged(true, path, interface)));
             QTRY_COMPARE(engine->state(), TimerEngine::State::Paused);
         }
 
@@ -724,11 +691,8 @@ private Q_SLOTS:
         QVERIFY(nameReleased(session, QStringLiteral("org.freedesktop.ScreenSaver")));
         QCOMPARE(unlockSpy.count(), 0);
 
-        QVERIFY(gnomeShell.send(activeChanged(false)));
+        QVERIFY(gnomeShell.send(activeChanged(false, path, interface)));
         QTRY_COMPARE(unlockSpy.count(), 1);
-
-        QDBusConnection::disconnectFromBus(QStringLiteral("proxy-gnome-shell"));
-        QDBusConnection::disconnectFromBus(QStringLiteral("proxy-session"));
 #endif
     }
 
@@ -746,12 +710,12 @@ private Q_SLOTS:
         if (!bus.start()) {
             QSKIP("dbus-daemon is not available");
         }
-        QDBusConnection session = QDBusConnection::connectToBus(bus.address(), QStringLiteral("available-session"));
+        Connections connections;
+        QDBusConnection session = connections.open(bus, QStringLiteral("available-session"));
         {
             const ScreenLockWatcher online(session);
             QVERIFY(online.available());
         }
-        QDBusConnection::disconnectFromBus(QStringLiteral("available-session"));
 #endif
     }
 
@@ -764,8 +728,9 @@ private Q_SLOTS:
         if (!bus.start()) {
             QSKIP("dbus-daemon is not available");
         }
-        QDBusConnection systemBus = QDBusConnection::connectToBus(bus.address(), QStringLiteral("fake-system"));
-        QDBusConnection logind = QDBusConnection::connectToBus(bus.address(), QStringLiteral("fake-logind"));
+        Connections connections;
+        QDBusConnection systemBus = connections.open(bus, QStringLiteral("fake-system"));
+        QDBusConnection logind = connections.open(bus, QStringLiteral("fake-logind"));
         QVERIFY(logind.registerService(QStringLiteral("org.freedesktop.login1")));
 
         ScreenLockWatcher sleepWatcher(QDBusConnection(QStringLiteral("tst_disconnected_bus")), systemBus);
@@ -779,9 +744,6 @@ private Q_SLOTS:
         QVERIFY(logind.send(signal));
         QTRY_COMPARE(engine->state(), TimerEngine::State::Paused);
         QVERIFY(sleepWatcher.isPausedBySleep());
-
-        QDBusConnection::disconnectFromBus(QStringLiteral("fake-logind"));
-        QDBusConnection::disconnectFromBus(QStringLiteral("fake-system"));
 #endif
     }
 
@@ -796,10 +758,10 @@ private Q_SLOTS:
             QSKIP("dbus-daemon is not available");
         }
         const SessionIdEnv sessionId("7");
-        const Connections connections({QStringLiteral("hint-system"), QStringLiteral("hint-logind"), QStringLiteral("hint-impostor")});
-        QDBusConnection systemBus = QDBusConnection::connectToBus(bus.address(), QStringLiteral("hint-system"));
-        QDBusConnection logind = QDBusConnection::connectToBus(bus.address(), QStringLiteral("hint-logind"));
-        QDBusConnection impostor = QDBusConnection::connectToBus(bus.address(), QStringLiteral("hint-impostor"));
+        Connections connections;
+        QDBusConnection systemBus = connections.open(bus, QStringLiteral("hint-system"));
+        QDBusConnection logind = connections.open(bus, QStringLiteral("hint-logind"));
+        QDBusConnection impostor = connections.open(bus, QStringLiteral("hint-impostor"));
         FakeLogind fake;
         QVERIFY(fake.registerOn(logind));
 
@@ -846,9 +808,9 @@ private Q_SLOTS:
             QSKIP("dbus-daemon is not available");
         }
         const SessionIdEnv env(sessionId);
-        const Connections connections({QStringLiteral("auto-system"), QStringLiteral("auto-logind")});
-        QDBusConnection systemBus = QDBusConnection::connectToBus(bus.address(), QStringLiteral("auto-system"));
-        QDBusConnection logind = QDBusConnection::connectToBus(bus.address(), QStringLiteral("auto-logind"));
+        Connections connections;
+        QDBusConnection systemBus = connections.open(bus, QStringLiteral("auto-system"));
+        QDBusConnection logind = connections.open(bus, QStringLiteral("auto-logind"));
         FakeLogind fake;
         QVERIFY(fake.registerOn(logind));
 
@@ -878,21 +840,15 @@ private Q_SLOTS:
             QSKIP("dbus-daemon is not available");
         }
         const SessionIdEnv sessionId("7");
-        const Connections connections({QStringLiteral("both-session"), QStringLiteral("both-locker"), QStringLiteral("both-system"), QStringLiteral("both-logind")});
-        QDBusConnection session = QDBusConnection::connectToBus(bus.address(), QStringLiteral("both-session"));
-        QDBusConnection locker = QDBusConnection::connectToBus(bus.address(), QStringLiteral("both-locker"));
+        const QString path = QStringLiteral("/ScreenSaver");
+        Connections connections;
+        QDBusConnection session = connections.open(bus, QStringLiteral("both-session"));
+        QDBusConnection locker = connections.open(bus, QStringLiteral("both-locker"));
         QVERIFY(locker.registerService(QStringLiteral("org.freedesktop.ScreenSaver")));
-        QDBusConnection systemBus = QDBusConnection::connectToBus(system.address(), QStringLiteral("both-system"));
-        QDBusConnection logind = QDBusConnection::connectToBus(system.address(), QStringLiteral("both-logind"));
+        QDBusConnection systemBus = connections.open(system, QStringLiteral("both-system"));
+        QDBusConnection logind = connections.open(system, QStringLiteral("both-logind"));
         FakeLogind fake;
         QVERIFY(fake.registerOn(logind));
-        const auto activeChanged = [](bool active) {
-            QDBusMessage signal = QDBusMessage::createSignal(QStringLiteral("/ScreenSaver"),
-                                                             QStringLiteral("org.freedesktop.ScreenSaver"),
-                                                             QStringLiteral("ActiveChanged"));
-            signal << active;
-            return signal;
-        };
 
         ScreenLockWatcher lockWatcher(session, systemBus);
         lockWatcher.attach(engine.get(), settings.get());
@@ -902,7 +858,7 @@ private Q_SLOTS:
         QTRY_COMPARE(lockWatcher.logindSession(), kSessionPath);
         flush(logind, systemBus);
 
-        QVERIFY(locker.send(activeChanged(true)));
+        QVERIFY(locker.send(activeChanged(true, path)));
         QTRY_COMPARE(engine->state(), TimerEngine::State::Paused);
         QVERIFY(logind.send(lockedHintChanged(true)));
         flush(logind, systemBus);
@@ -911,7 +867,7 @@ private Q_SLOTS:
         // Unlocked: logind first this time, then the locker.
         QVERIFY(logind.send(lockedHintChanged(false)));
         QTRY_COMPARE(unlockSpy.count(), 1);
-        QVERIFY(locker.send(activeChanged(false)));
+        QVERIFY(locker.send(activeChanged(false, path)));
         flush(locker, session);
         QCOMPARE(unlockSpy.count(), 1);
         QCOMPARE(pauseSpy.count(), 1);
@@ -931,9 +887,9 @@ private Q_SLOTS:
             QSKIP("dbus-daemon is not available");
         }
         const SessionIdEnv sessionId("7");
-        const Connections connections({QStringLiteral("request-system"), QStringLiteral("request-logind")});
-        QDBusConnection systemBus = QDBusConnection::connectToBus(bus.address(), QStringLiteral("request-system"));
-        QDBusConnection logind = QDBusConnection::connectToBus(bus.address(), QStringLiteral("request-logind"));
+        Connections connections;
+        QDBusConnection systemBus = connections.open(bus, QStringLiteral("request-system"));
+        QDBusConnection logind = connections.open(bus, QStringLiteral("request-logind"));
         FakeLogind fake;
         QVERIFY(fake.registerOn(logind));
         const auto request = [](const QString &member) {
@@ -1115,31 +1071,26 @@ private Q_SLOTS:
         if (!bus.start()) {
             QSKIP("dbus-daemon is not available");
         }
-        const Connections connections({QStringLiteral("desktop-session"), QStringLiteral("desktop-impostor"), QStringLiteral("desktop-screen-saver")});
-        QDBusConnection session = QDBusConnection::connectToBus(bus.address(), QStringLiteral("desktop-session"));
-        QDBusConnection impostor = QDBusConnection::connectToBus(bus.address(), QStringLiteral("desktop-impostor"));
-        QDBusConnection screenSaver = QDBusConnection::connectToBus(bus.address(), QStringLiteral("desktop-screen-saver"));
+        Connections connections;
+        QDBusConnection session = connections.open(bus, QStringLiteral("desktop-session"));
+        QDBusConnection impostor = connections.open(bus, QStringLiteral("desktop-impostor"));
+        QDBusConnection screenSaver = connections.open(bus, QStringLiteral("desktop-screen-saver"));
         QVERIFY(screenSaver.registerService(name));
-        const auto activeChanged = [&](bool active) {
-            QDBusMessage signal = QDBusMessage::createSignal(path, name, QStringLiteral("ActiveChanged"));
-            signal << active;
-            return signal;
-        };
 
         ScreenLockWatcher lockWatcher(session);
         lockWatcher.attach(engine.get(), settings.get());
         QSignalSpy unlockSpy(&lockWatcher, &ScreenLockWatcher::screenUnlockedAfterPause);
         engine->start();
 
-        QVERIFY(impostor.send(activeChanged(true)));
+        QVERIFY(impostor.send(activeChanged(true, path, name)));
         flush(impostor, session);
         QCOMPARE(engine->state(), TimerEngine::State::Working);
 
-        QVERIFY(screenSaver.send(activeChanged(true)));
+        QVERIFY(screenSaver.send(activeChanged(true, path, name)));
         QTRY_COMPARE(engine->state(), TimerEngine::State::Paused);
         QVERIFY(lockWatcher.isPausedByScreenLock());
 
-        QVERIFY(screenSaver.send(activeChanged(false)));
+        QVERIFY(screenSaver.send(activeChanged(false, path, name)));
         QTRY_COMPARE(unlockSpy.count(), 1);
 
 #endif
