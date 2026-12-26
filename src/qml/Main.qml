@@ -385,14 +385,20 @@ QQC2.ApplicationWindow {
             return null;
         }
 
-        function fail(code: int, message: string): void {
+        function named(item: var, name: string): var {
+            return findItem(item, candidate => candidate.objectName === name);
+        }
+
+        // Ends the run with this exit code. Returns true, a check's "done", for `return fail(...)`.
+        function fail(code: int, message: string): bool {
             console.error(message);
             stop();
             Qt.exit(code);
+            return true;
         }
 
         // Settings: every switch has the name of its row for screen readers.
-        function checkSettings(page: var): void {
+        function checkSettings(page: var): bool {
             const switches = [];
             findItem(page, item => {
                 if (item.setting !== undefined && item.accessibleName !== undefined) {
@@ -402,35 +408,30 @@ QQC2.ApplicationWindow {
             });
             const unnamed = switches.filter(sw => sw.accessibleName.length === 0).map(sw => sw.setting);
             if (switches.length < 9 || unnamed.length > 0) {
-                fail(23, "Settings switches without an accessible name: found=" + switches.length + " unnamed=" + unnamed.join(","));
-                return;
+                return fail(23, "Settings switches without an accessible name: found=" + switches.length + " unnamed=" + unnamed.join(","));
             }
             // The usage statistics are opt-in: their switch is there, and off.
             const usageStats = switches.find(sw => sw.setting === "shareUsageStats");
             if (!usageStats || usageStats.checked || AppSettings.shareUsageStats) {
-                fail(66, "The usage statistics switch is missing from Settings, or on by default");
-                return;
+                return fail(66, "The usage statistics switch is missing from Settings, or on by default");
             }
             // A dragged slider keeps following the setting (a drag sets `value` from C++, which
             // does not drop the binding).
-            const slider = findItem(page, item => item.objectName === "soundVolumeSlider");
+            const slider = named(page, "soundVolumeSlider");
             if (!slider) {
-                fail(29, "Sound volume slider not found");
-                return;
+                return fail(29, "Sound volume slider not found");
             }
             slider.increase();
             slider.moved();
             AppSettings.soundVolume = 17;
             if (Math.round(slider.value) !== 17) {
-                fail(29, "The volume slider no longer follows the setting after a drag: " + slider.value);
-                return;
+                return fail(29, "The volume slider no longer follows the setting after a drag: " + slider.value);
             }
             // The accent colour's menu opens under its button, 4 px away, right edges together,
             // with every colour; choosing one sets the setting and moves the check.
-            const accentButton = findItem(page, item => item.objectName === "accentColorButton");
+            const accentButton = named(page, "accentColorButton");
             if (!accentButton || !accentButton.visible) {
-                fail(62, "The Accent color button is missing from General");
-                return;
+                return fail(62, "The Accent color button is missing from General");
             }
             const accentMenu = accentButton.menu;
             const accentBefore = AppSettings.accentColor;
@@ -456,45 +457,40 @@ QQC2.ApplicationWindow {
                      + accentGap + ", right edges " + accentRightEdges + ", side " + accentMenu.openedSide
                      + ", " + accentEntries.length + " entries");
                 accentMenu.close();
-                return;
+                return true;
             }
             accentEntry.clicked();
             const accentChosen = AppSettings.accentColor === accentTarget && accentEntry.checked && !accentOld.checked
                                  && !accentMenu.opened;
             AppSettings.accentColor = accentBefore;
             if (!accentChosen) {
-                fail(62, "Choosing \"" + accentTarget + "\" in the Accent color menu did not set it, move the check or close the menu: "
-                     + AppSettings.accentColor);
-                return;
+                return fail(62, "Choosing \"" + accentTarget + "\" in the Accent color menu did not set it, move the check or close the menu: "
+                            + AppSettings.accentColor);
             }
             // The Focus card (shortcuts that silence notifications) exists on macOS only, and
             // openSettings() shows the category it is in.
-            const focusCard = findItem(page, item => item.objectName === "focusModeCard");
+            const focusCard = named(page, "focusModeCard");
             if (!focusCard || focusCard.available !== DesktopStyle.macos) {
-                fail(44, "The Focus card is missing, or shown outside macOS");
-                return;
+                return fail(44, "The Focus card is missing, or shown outside macOS");
             }
             root.openSettings("focus");
             const focusShown = page.category === "focus" && focusCard.visible === DesktopStyle.macos;
             page.category = "general";
             if (!focusShown) {
-                fail(44, "openSettings(\"focus\") did not show the Focus category: " + page.category);
-                return;
+                return fail(44, "openSettings(\"focus\") did not show the Focus category: " + page.category);
             }
             // "Install Shortcuts" is there, and off in a smoke run (no installer: the real tools
             // must never run).
-            const installButton = findItem(focusCard, item => item.objectName === "installFocusShortcutsButton");
+            const installButton = named(focusCard, "installFocusShortcutsButton");
             if (!installButton || installButton.enabled) {
-                fail(45, "The Focus card's install button is missing, or on in a smoke run");
-                return;
+                return fail(45, "The Focus card's install button is missing, or on in a smoke run");
             }
             // A calendar address still being typed (its field keeps the focus: a click on a
             // button does not take it) is stored before Log in, Test or Find calendars use it.
             if (CalendarSync) {
-                const serverField = findItem(page, item => item.objectName === "calendarServerField");
+                const serverField = named(page, "calendarServerField");
                 if (!serverField) {
-                    fail(53, "The calendar server field was not found");
-                    return;
+                    return fail(53, "The calendar server field was not found");
                 }
                 page.category = "calendar";
                 CalendarSync.enabled = true;
@@ -505,7 +501,7 @@ QQC2.ApplicationWindow {
                 const stored = CalendarSync.serverUrl;
                 // Signed out, Log in is alone: the field takes the room of the second icon, so
                 // no gap is left between them.
-                const loginButtons = findItem(page, item => item.objectName === "calendarLoginButtons");
+                const loginButtons = named(page, "calendarLoginButtons");
                 const gapless = loginButtons && !page.calConnected && !page.calWaiting
                     && loginButtons.implicitWidth === Theme.controlHeight
                     && serverField.Layout.preferredWidth
@@ -524,7 +520,7 @@ QQC2.ApplicationWindow {
                 }
                 // Choosing the same service again changes nothing: the refused address is still
                 // on screen, and Log in still does nothing.
-                const providerBox = findItem(page, item => item.objectName === "calendarProviderBox");
+                const providerBox = named(page, "calendarProviderBox");
                 if (providerBox && loginButton) {
                     providerBox.activated(providerBox.currentIndex);
                     loginButton.clicked();
@@ -535,19 +531,16 @@ QQC2.ApplicationWindow {
                 CalendarSync.enabled = false;
                 page.category = "general";
                 if (!loginButton || !providerBox || refusedError.length === 0 || errorAfterLogin !== refusedError) {
-                    fail(69, "Log in ran with a refused calendar address on screen: button=" + !!loginButton
-                         + " service=" + !!providerBox
-                         + " refusal=\"" + refusedError + "\" error=\"" + errorAfterLogin + "\"");
-                    return;
+                    return fail(69, "Log in ran with a refused calendar address on screen: button=" + !!loginButton
+                                + " service=" + !!providerBox
+                                + " refusal=\"" + refusedError + "\" error=\"" + errorAfterLogin + "\"");
                 }
                 if (!focused || stored !== "https://cloud.example.org") {
-                    fail(53, "The typed calendar address was not stored before the action: focused=" + focused
-                         + " stored=" + stored);
-                    return;
+                    return fail(53, "The typed calendar address was not stored before the action: focused=" + focused
+                                + " stored=" + stored);
                 }
                 if (!gapless) {
-                    fail(67, "The calendar address field leaves a gap before Log in");
-                    return;
+                    return fail(67, "The calendar address field leaves a gap before Log in");
                 }
                 // Find calendars clicked while a connection test runs leaves the test its result (the
                 // check mark), and neither button changes. Disconnecting drops the test before its
@@ -572,18 +565,16 @@ QQC2.ApplicationWindow {
                     CalendarSync.provider = "nextcloud";
                     page.category = "general";
                     if (!testing || action !== "test" || !findEnabled) {
-                        fail(72, "Find calendars clicked during a connection test took its result: test button="
-                             + !!testButton + " testing=" + testing + " action=\"" + action + "\" find enabled="
-                             + findEnabled);
-                        return;
+                        return fail(72, "Find calendars clicked during a connection test took its result: test button="
+                                    + !!testButton + " testing=" + testing + " action=\"" + action + "\" find enabled="
+                                    + findEnabled);
                     }
                 }
             }
             // Disconnecting the calendar asks first.
             page.requestDisconnect();
             if (!page.disconnectConfirming) {
-                fail(32, "Disconnecting the calendar did not ask first");
-                return;
+                return fail(32, "Disconnecting the calendar did not ask first");
             }
             // A connection test dropped because the account changed while it ran shows no check mark,
             // although the status goes back to Ready; one that succeeds does. Changing the service
@@ -618,13 +609,12 @@ QQC2.ApplicationWindow {
                 CalendarSync.serverUrl = "";
                 page.category = "general";
                 if (!testing || !ready || droppedShown || !successShown) {
-                    fail(73, "A connection test dropped for another account showed the check mark, or one that succeeded did not: testing="
-                         + testing + " ready=" + ready + " dropped=" + droppedShown + " succeeded=" + successShown);
-                    return;
+                    return fail(73, "A connection test dropped for another account showed the check mark, or one that succeeded did not: testing="
+                                + testing + " ready=" + ready + " dropped=" + droppedShown + " succeeded=" + successShown);
                 }
             }
             if (!checkSync(page)) {
-                return;
+                return true;
             }
                         // Quitting while a phase runs asks first.
             // Also with the window closed (Cmd+Q on macOS): the window comes back to ask.
@@ -636,10 +626,12 @@ QQC2.ApplicationWindow {
             quitDialog.close();
             TimerEngine.stop();
             if (!asked) {
-                fail(28, "Quitting during a work session did not ask first");
-            } else if (!shown) {
-                fail(38, "Quitting with the window closed asked in the hidden window");
+                return fail(28, "Quitting during a work session did not ask first");
             }
+            if (!shown) {
+                return fail(38, "Quitting with the window closed asked in the hidden window");
+            }
+            return true;
         }
 
         // Settings, Sync tab (signed out: the controller is not attached in a smoke run).
@@ -705,11 +697,10 @@ QQC2.ApplicationWindow {
         function checkWelcome(page: var): bool {
             if (stage === 1) {
                 ++stage;
-                const panel = findItem(page, item => item.objectName === "welcomeSetupPanel");
-                const slot = findItem(page, item => item.objectName === "welcomeSetupMessage");
+                const panel = named(page, "welcomeSetupPanel");
+                const slot = named(page, "welcomeSetupMessage");
                 if (!panel || !slot) {
-                    fail(47, "The welcome tour's setup panel or its message place is missing");
-                    return true;
+                    return fail(47, "The welcome tour's setup panel or its message place is missing");
                 }
                 welcomePanelY = panel.mapToItem(page, 0, 0).y;
                 page.autostartError = "Smoke test: a message long enough to need more than one line in the welcome tour, "
@@ -717,12 +708,11 @@ QQC2.ApplicationWindow {
                 return false;
             }
             if (stage === 2) {
-                const panel = findItem(page, item => item.objectName === "welcomeSetupPanel");
+                const panel = named(page, "welcomeSetupPanel");
                 const y = panel.mapToItem(page, 0, 0).y;
                 page.autostartError = "";
                 if (Math.abs(y - welcomePanelY) > 0.5) {
-                    fail(47, "A message on the welcome tour's setup step moved the step: y " + welcomePanelY + " → " + y);
-                    return true;
+                    return fail(47, "A message on the welcome tour's setup step moved the step: y " + welcomePanelY + " → " + y);
                 }
                 // On to the last step for its composer.
                 page.current = page.count - 1;
@@ -733,43 +723,37 @@ QQC2.ApplicationWindow {
                 return checkWelcomeComposer(page);
             }
             // The tray icon's picture uses the colours the real icon is painted with.
-            const dial = findItem(page, item => item.objectName === "trayDialPreview");
+            const dial = named(page, "trayDialPreview");
             if (!dial || !Qt.colorEqual(dial.primary, dial.isBreak ? TrayIconStyle.breakColor : TrayIconStyle.workColor)) {
-                fail(34, "The tray icon preview does not use the tray icon's colours");
-                return true;
+                return fail(34, "The tray icon preview does not use the tray icon's colours");
             }
             // The Focus shortcuts' row: hidden outside macOS, its button off without an installer.
             // (On macOS its step may not be on screen, so its visibility says nothing there.)
-            const focusInstall = findItem(page, item => item.objectName === "welcomeInstallFocusShortcuts");
+            const focusInstall = named(page, "welcomeInstallFocusShortcuts");
             if (!focusInstall || focusInstall.enabled || (!DesktopStyle.macos && focusInstall.visible)) {
-                fail(46, "The welcome tour's Focus shortcuts row is missing, or shown outside macOS");
-                return true;
+                return fail(46, "The welcome tour's Focus shortcuts row is missing, or shown outside macOS");
             }
             // The usage statistics: asked on the setup step, off until the user turns them on.
-            const usageRow = findItem(page, item => item.objectName === "welcomeUsageStatsRow");
+            const usageRow = named(page, "welcomeUsageStatsRow");
             const usageSwitch = usageRow ? findItem(usageRow, item => item.setting === "shareUsageStats") : null;
             if (!usageRow || !usageSwitch || usageSwitch.checked || AppSettings.shareUsageStats || usageSwitch.accessibleName.length === 0) {
-                fail(66, "The welcome tour's usage statistics row is missing, unnamed, or on by default");
-                return true;
+                return fail(66, "The welcome tour's usage statistics row is missing, unnamed, or on by default");
             }
             // The step dots are named, move the slides, and keep following them.
-            const indicator = findItem(page, item => item.objectName === "welcomeIndicator");
+            const indicator = named(page, "welcomeIndicator");
             const last = indicator ? indicator.count - 1 : -1;
-            const lastDot = findItem(page, item => item.objectName === "welcomeStepDot-" + last);
-            const firstDot = findItem(page, item => item.objectName === "welcomeStepDot-0");
+            const lastDot = named(page, "welcomeStepDot-" + last);
+            const firstDot = named(page, "welcomeStepDot-0");
             if (!indicator || last < 1 || !lastDot || !firstDot || lastDot.accessibleName.length === 0) {
-                fail(31, "Welcome step dots missing or unnamed");
-                return true;
+                return fail(31, "Welcome step dots missing or unnamed");
             }
             lastDot.activate();
             if (indicator.currentIndex !== last) {
-                fail(31, "Choosing a step dot did not move the tour: " + indicator.currentIndex);
-                return true;
+                return fail(31, "Choosing a step dot did not move the tour: " + indicator.currentIndex);
             }
             firstDot.activate();
             if (indicator.currentIndex !== 0) {
-                fail(31, "The dots stopped following the tour: " + indicator.currentIndex);
-                return true;
+                return fail(31, "The dots stopped following the tour: " + indicator.currentIndex);
             }
             // On to the setup step for the layout check.
             page.current = 2;
@@ -780,13 +764,12 @@ QQC2.ApplicationWindow {
         // Welcome, last step: the focus page's composer is there, its timer menu opens 4 px above
         // its button and inside the window, and its Start starts the timer and ends the tour.
         function checkWelcomeComposer(page: var): bool {
-            const composer = findItem(page, item => item.objectName === "composer");
+            const composer = named(page, "composer");
             if (stage === 3) {
                 // Until the step has come in.
                 if (!composer || !composer.visible || composer.opacity < 1) {
                     if (++welcomeWaits > 30) {
-                        fail(65, "The welcome tour's last step shows no composer");
-                        return true;
+                        return fail(65, "The welcome tour's last step shows no composer");
                     }
                     return false;
                 }
@@ -798,13 +781,12 @@ QQC2.ApplicationWindow {
             const top = composer.timerButton.mapToItem(null, menu.x, menu.y).y;
             if (!menu.visible || Math.abs(menu.y + menu.height + Theme.menuOffset) > 1 || Math.abs(menu.x) > 1
                     || top < Theme.menuEdgeMargin - 1) {
-                fail(65, "The timer menu of the welcome tour is not above its button, 4 px away, left-aligned and in the window: x "
-                     + menu.x + ", bottom " + (menu.y + menu.height) + ", top in the window " + top);
-                return true;
+                return fail(65, "The timer menu of the welcome tour is not above its button, 4 px away, left-aligned and in the window: x "
+                            + menu.x + ", bottom " + (menu.y + menu.height) + ", top in the window " + top);
             }
             menu.close();
             AppSettings.firstRunCompleted = false;
-            findItem(composer, item => item.objectName === "composerStart").clicked();
+            named(composer, "composerStart").clicked();
             const started = TimerEngine.active;
             TimerEngine.stop();
             if (!started || !AppSettings.firstRunCompleted || root.currentDestination !== "timer") {
@@ -821,79 +803,69 @@ QQC2.ApplicationWindow {
                 // Started on a damaged database (smoke_app.sh damaged-db): the new one says so.
                 if (DataManager !== null && DataManager.movedAsideDatabasePath.length > 0
                         && (!dataWarning.shown || !dataBanner.text.includes(DataManager.movedAsideDatabasePath))) {
-                    fail(55, "The database moved aside at startup is not reported");
-                    return true;
+                    return fail(55, "The database moved aside at startup is not reported");
                 }
                 // New users have one timer: add a second one to choose (its row appears next tick).
                 PresetModel.create({ name: "Smoke" });
                 return false;
             case 1: {
                 // The composer's timer button names the timer in use and opens the timer menu.
-                const composer = findItem(page, item => item.objectName === "composer");
+                const composer = named(page, "composer");
                 if (!composer || composer.timerButton.text !== PresetModel.currentName) {
-                    fail(40, "The composer's timer button does not name the timer in use");
-                    return true;
+                    return fail(40, "The composer's timer button does not name the timer in use");
                 }
                 composer.timerButton.clicked();
                 if (!composer.timerMenu.visible) {
-                    fail(40, "The composer's timer button did not open the timer menu");
-                    return true;
+                    return fail(40, "The composer's timer button did not open the timer menu");
                 }
                 return false; // laid out on the next tick
             }
             case 2: {
                 // The menu opens above its button, 4 px away, their left edges together.
-                const composer = findItem(page, item => item.objectName === "composer");
+                const composer = named(page, "composer");
                 const menu = composer.timerMenu;
                 if (Math.abs(menu.y + menu.height + Theme.menuOffset) > 1 || Math.abs(menu.x) > 1
                         || menu.width < Theme.menuMinWidth || menu.width > Theme.menuMaxWidth) {
-                    fail(63, "The timer menu is not above its button, 4 px away and left-aligned: x " + menu.x
-                         + ", bottom " + (menu.y + menu.height) + ", width " + menu.width);
-                    return true;
+                    return fail(63, "The timer menu is not above its button, 4 px away and left-aligned: x " + menu.x
+                                + ", bottom " + (menu.y + menu.height) + ", width " + menu.width);
                 }
                 // Choosing a timer there makes it the one in use, and the page stays.
-                const entry = findItem(menu.contentItem, item => item.objectName === "timerMenuEntry-1");
+                const entry = named(menu.contentItem, "timerMenuEntry-1");
                 if (!entry) {
-                    fail(40, "The timer menu does not list the timers");
-                    return true;
+                    return fail(40, "The timer menu does not list the timers");
                 }
                 entry.clicked();
                 if (PresetModel.currentIndex !== 1 || root.currentDestination !== "timer"
                         || composer.timerButton.text !== PresetModel.currentName) {
-                    fail(40, "Choosing a timer in the timer menu did not select it alone: index " + PresetModel.currentIndex
-                         + ", page " + root.currentDestination);
-                    return true;
+                    return fail(40, "Choosing a timer in the timer menu did not select it alone: index " + PresetModel.currentIndex
+                                + ", page " + root.currentDestination);
                 }
                 // A running timer cannot be switched.
                 TimerEngine.start();
                 if (composer.timerButton.enabled) {
-                    fail(40, "The timer button can switch timers while the timer runs");
-                    return true;
+                    return fail(40, "The timer button can switch timers while the timer runs");
                 }
                 TimerEngine.stop();
                 composer.autoStartButton.clicked();
                 if (!composer.autoStartMenu.visible) {
-                    fail(63, "The start mode button did not open its menu");
-                    return true;
+                    return fail(63, "The start mode button did not open its menu");
                 }
                 return false;
             }
             case 3: {
                 // The start mode menu: above its button, left-aligned; a choice is the timer's option.
-                const composer = findItem(page, item => item.objectName === "composer");
+                const composer = named(page, "composer");
                 const menu = composer.autoStartMenu;
                 if (Math.abs(menu.y + menu.height + Theme.menuOffset) > 1 || Math.abs(menu.x) > 1) {
-                    fail(63, "The start mode menu is not above its button, 4 px away and left-aligned: x " + menu.x
-                         + ", bottom " + (menu.y + menu.height));
-                    return true;
+                    return fail(63, "The start mode menu is not above its button, 4 px away and left-aligned: x " + menu.x
+                                + ", bottom " + (menu.y + menu.height));
                 }
-                const entry = findItem(menu.contentItem, item => item.objectName === "autoStartEntry-2");
+                const entry = named(menu.contentItem, "autoStartEntry-2");
                 const before = PresetModel.option(PresetModel.currentUuid, "autoStartMode");
                 entry.clicked();
                 if (PresetModel.option(PresetModel.currentUuid, "autoStartMode") !== 2 || !entry.checked
                         || composer.autoStartButton.text !== i18n("All phases")) {
-                    fail(63, "Choosing All phases in the start mode menu did not set the timer's option");
-                    return true;
+                    return fail(63, "Choosing All phases in the start mode menu did not set the timer's option");
                 }
                 PresetModel.setOption(PresetModel.currentUuid, "autoStartMode", before);
                 return false;
@@ -903,16 +875,14 @@ QQC2.ApplicationWindow {
                 TimerEngine.start();
                 page.requestStop();
                 if (TimerEngine.active || page.endConfirming) {
-                    fail(41, "Stopping a phase that just started asked first");
-                    return true;
+                    return fail(41, "Stopping a phase that just started asked first");
                 }
                 // Work under way asks before it is cut short.
                 root.confirmAfterSeconds = 0;
                 TimerEngine.start();
                 page.requestSkip();
                 if (!TimerEngine.active || !page.endConfirming) {
-                    fail(42, "Skipping work under way did not ask first");
-                    return true;
+                    return fail(42, "Skipping work under way did not ask first");
                 }
                 TimerEngine.stop();
                 // Stop from the search asks where it is, without leaving the page.
@@ -921,8 +891,7 @@ QQC2.ApplicationWindow {
                 // It also says it asks: the tray and Dock menus bring the window up for the question.
                 const asked = root.requestEndPhase(false);
                 if (!asked || root.currentDestination !== "stats" || !TimerEngine.active || !root.endPhaseConfirming) {
-                    fail(48, "Stopping work under way away from the timer page did not ask there");
-                    return true;
+                    return fail(48, "Stopping work under way away from the timer page did not ask there");
                 }
                 TimerEngine.stop();
                 root.confirmAfterSeconds = 60;
@@ -932,8 +901,7 @@ QQC2.ApplicationWindow {
                 root.hide();
                 root.offerTaskNote("Smoke", 1);
                 if (!root.pendingTaskNote || root.taskNoteOpen) {
-                    fail(43, "The task note was not kept for later while the window was hidden");
-                    return true;
+                    return fail(43, "The task note was not kept for later while the window was hidden");
                 }
                 root.show();
                 root.requestActivate();
@@ -946,8 +914,7 @@ QQC2.ApplicationWindow {
                     }
                     root.showPendingTaskNote();
                     if (root.active && (root.pendingTaskNote || !root.taskNoteOpen)) {
-                        fail(43, "The kept task note did not open with the window");
-                        return true;
+                        return fail(43, "The kept task note did not open with the window");
                     }
                     taskNoteDialog.close();
                     // A work phase of one second, then (Manual mode) the break waits for Start.
@@ -968,15 +935,13 @@ QQC2.ApplicationWindow {
                 if (stage - trackCheckStage < 30) {
                     return false;
                 }
-                fail(49, "A work phase of one second did not end");
-                return true;
+                return fail(49, "A work phase of one second did not end");
             }
             // A note typed in the dialog but not saved yet is kept when Sugo quits (quitNow()).
             if (!typedNoteChecked) {
                 if (!taskNoteDialog.opened) {
                     if (stage - trackCheckStage >= 60) {
-                        fail(71, "The note of the work session just ended was not asked for");
-                        return true;
+                        return fail(71, "The note of the work session just ended was not asked for");
                     }
                     if (!taskNoteDialog.visible) {
                         root.openTaskNotePrompt("Smoke", DataManager.lastWorkSessionId());
@@ -985,20 +950,17 @@ QQC2.ApplicationWindow {
                 }
                 typedNoteChecked = true;
                 taskNoteField.text = "  Typed before quitting  ";
-                if (typeof root.keepTypedTaskNote === "function") {
-                    root.keepTypedTaskNote();
-                }
+                root.keepTypedTaskNote();
                 const kept = DataManager.recentTaskNotes(1);
                 if (kept.length === 0 || kept[0] !== "Typed before quitting") {
-                    fail(71, "A note typed but not saved is lost on quitting: latest note \"" + (kept[0] ?? "") + "\"");
-                    return true;
+                    return fail(71, "A note typed but not saved is lost on quitting: latest note \"" + (kept[0] ?? "") + "\"");
                 }
                 taskNoteDialog.close();
                 return false;
             }
             if (longSetChecked) {
-                const track = findItem(page, item => item.objectName === "cycleTrack");
-                const row = findItem(page, item => item.objectName === "cycleSegments");
+                const track = named(page, "cycleTrack");
+                const row = named(page, "cycleSegments");
                 if (!track || !row || row.childrenRect.width > track.width + 1) {
                     fail(52, "The track of a long set runs past its place: "
                          + (row ? row.childrenRect.width : "missing") + " > " + (track ? track.width : "missing"));
@@ -1009,54 +971,48 @@ QQC2.ApplicationWindow {
                 // Without a long break the set closes with the short one: the last of the track,
                 // with all the work done.
                 taskNoteDialog.close();
-                const works = [0, 2].map(i => findItem(page, item => item.objectName === "cycleSegment-" + i));
-                const closing = findItem(page, item => item.objectName === "cycleSegment-3");
+                const works = [0, 2].map(i => named(page, "cycleSegment-" + i));
+                const closing = named(page, "cycleSegment-3");
                 if (TimerEngine.phase !== TimerEngine.Phase.ShortBreak || !closing || !closing.current
                         || !works.every(work => work && work.done) || page.round !== 2) {
-                    fail(49, "The short break that closes a set is not shown as its last: phase " + TimerEngine.phase
-                         + ", last current " + (closing ? closing.current : "missing") + ", work done "
-                         + works.map(work => work ? work.done : "missing") + ", round " + page.round);
-                    return true;
+                    return fail(49, "The short break that closes a set is not shown as its last: phase " + TimerEngine.phase
+                                + ", last current " + (closing ? closing.current : "missing") + ", work done "
+                                + works.map(work => work ? work.done : "missing") + ", round " + page.round);
                 }
                 TimerEngine.start();
                 TimerEngine.stop();
                 if (works[0].done || !works[0].current) {
-                    fail(49, "The track still shows work done after Stop");
-                    return true;
+                    return fail(49, "The track still shows work done after Stop");
                 }
                 // The longest set: its track lays out on the next tick.
                 PresetModel.update(PresetModel.currentUuid, { cyclesBeforeLong: PresetModel.maxCycles });
                 longSetChecked = true;
                 return false;
             }
-            const first = findItem(page, item => item.objectName === "cycleSegment-0");
-            const second = findItem(page, item => item.objectName === "cycleSegment-1");
+            const first = named(page, "cycleSegment-0");
+            const second = named(page, "cycleSegment-1");
             if (!first || !second) {
-                fail(49, "The segments of the cycle track are missing");
-                return true;
+                return fail(49, "The segments of the cycle track are missing");
             }
             if (TimerEngine.phase !== TimerEngine.Phase.ShortBreak || !first.done || !second.current) {
-                fail(49, "The work just done emptied the track while the break waits: phase " + TimerEngine.phase
-                     + ", first done " + first.done + ", second current " + second.current);
-                return true;
+                return fail(49, "The work just done emptied the track while the break waits: phase " + TimerEngine.phase
+                            + ", first done " + first.done + ", second current " + second.current);
             }
             // The break waits: a suggestion for it shows under the clock, and stays the same when
             // the page is made again (after Statistics, say).
-            const tip = findItem(page, item => item.objectName === "breakTip");
-            if (!tip || tip.text.length === 0 || !tip.fits || tip.y < findItem(page, item => item.objectName === "cycleTrack").mapToItem(page, 0, 0).y) {
-                fail(68, "No suggestion under the clock for the break waiting to start: "
-                     + (tip ? "\"" + tip.text + "\", fits " + tip.fits : "missing"));
-                return true;
+            const tip = named(page, "breakTip");
+            if (!tip || tip.text.length === 0 || !tip.fits || tip.y < named(page, "cycleTrack").mapToItem(page, 0, 0).y) {
+                return fail(68, "No suggestion under the clock for the break waiting to start: "
+                            + (tip ? "\"" + tip.text + "\", fits " + tip.fits : "missing"));
             }
             const shownTip = tip.text;
             root.navigate("stats");
             root.navigate("timer");
             const timerPage = root.pageStack.get(0);
-            const tipAgain = findItem(timerPage, item => item.objectName === "breakTip");
+            const tipAgain = named(timerPage, "breakTip");
             if (!tipAgain || tipAgain.text !== shownTip) {
-                fail(68, "The break suggestion changed when the focus page came back: \"" + shownTip + "\" then \""
-                     + (tipAgain ? tipAgain.text : "missing") + "\"");
-                return true;
+                return fail(68, "The break suggestion changed when the focus page came back: \"" + shownTip + "\" then \""
+                            + (tipAgain ? tipAgain.text : "missing") + "\"");
             }
             // The second and last work of a set without a long break, again of one second.
             PresetModel.update(PresetModel.currentUuid, { cyclesBeforeLong: 2, longBreakSeconds: 0 });
@@ -1084,9 +1040,8 @@ QQC2.ApplicationWindow {
                 // The tabs, search and the window buttons are all there, inside the window and
                 // clear of each other and of the logo; the Focus tab is as wide with the time
                 // as without it.
-                const byName = name => findItem(root.contentItem, item => item.objectName === name);
                 const parts = ["titleBarBrand", "titleBarTab-timer", "titleBarTab-stats", "titleBarTab-settings",
-                               "titleBarSearch", "topBarWindowButtons"].map(byName);
+                               "titleBarSearch", "topBarWindowButtons"].map(name => named(root.contentItem, name));
                 const boxOf = item => {
                     const at = item.mapToItem(root.contentItem, 0, 0);
                     return { left: at.x, right: at.x + item.width };
@@ -1104,21 +1059,18 @@ QQC2.ApplicationWindow {
                 const idleWidth = focusTab ? focusTab.width : -1;
                 TimerEngine.start();
                 if (!fits || runningWidth !== idleWidth) {
-                    fail(37, "The title bar does not fit a narrow window: width " + root.width + ", "
-                         + shown.length + " parts shown, at " + JSON.stringify(boxes)
-                         + "; Focus tab " + runningWidth + " running, " + idleWidth + " idle");
-                    return true;
+                    return fail(37, "The title bar does not fit a narrow window: width " + root.width + ", "
+                                + shown.length + " parts shown, at " + JSON.stringify(boxes)
+                                + "; Focus tab " + runningWidth + " running, " + idleWidth + " idle");
                 }
                 root.width = wideWidth;
-                const button = findItem(root.pageStack.currentItem, item => item.objectName === "deleteButton-" + userUuid);
+                const button = named(root.pageStack.currentItem, "deleteButton-" + userUuid);
                 if (!button || button.enabled) {
-                    fail(25, "Delete button of the running timer: " + (button ? "enabled" : "missing"));
-                    return true;
+                    return fail(25, "Delete button of the running timer: " + (button ? "enabled" : "missing"));
                 }
                 TimerEngine.stop();
                 if (!button.enabled) {
-                    fail(25, "Delete button stays disabled after stopping the timer");
-                    return true;
+                    return fail(25, "Delete button stays disabled after stopping the timer");
                 }
                 PresetModel.currentUuid = builtinUuid;
                 root.navigate("timer");
@@ -1137,33 +1089,27 @@ QQC2.ApplicationWindow {
             case 3: {
                 const entry = findItem(commandPalette.contentItem, item => item.text === "Smoke" && typeof item.clicked === "function");
                 if (!entry) {
-                    fail(35, "The search shows no entries");
-                    return true;
+                    return fail(35, "The search shows no entries");
                 }
                 entry.clicked();
                 if (!paletteRan || commandPalette.visible) {
-                    fail(35, "Clicking an entry of the search did not run it");
-                    return true;
+                    return fail(35, "Clicking an entry of the search did not run it");
                 }
                 // Unsaved edits are not thrown away without asking.
                 if (!editor || !editor.isNew || editor.modified) {
-                    fail(26, "New timer page reports changes before any edit");
-                    return true;
+                    return fail(26, "New timer page reports changes before any edit");
                 }
                 editor.selectedIcon = editor.selectedIcon === "chronometer" ? "clock" : "chronometer";
                 if (!editor.modified) {
-                    fail(26, "Changing the icon did not mark the timer as modified");
-                    return true;
+                    return fail(26, "Changing the icon did not mark the timer as modified");
                 }
                 root.navigate("timer");
                 if (root.pageStack.currentItem !== editor || !editor.confirming || root.currentDestination !== "preset") {
-                    fail(26, "Leaving through the tabs with unsaved changes did not ask first");
-                    return true;
+                    return fail(26, "Leaving through the tabs with unsaved changes did not ask first");
                 }
                 editor.requestClose();
                 if (root.pageStack.currentItem !== editor || !editor.confirming) {
-                    fail(26, "Closing with unsaved changes did not ask first");
-                    return true;
+                    return fail(26, "Closing with unsaved changes did not ask first");
                 }
                 editor.leaving = true;
                 root.openTimer(builtinUuid);
@@ -1174,10 +1120,9 @@ QQC2.ApplicationWindow {
                 return false;
             }
             case 4: {
-                const nothingFound = findItem(commandPalette.contentItem, item => item.objectName === "nothingFound");
+                const nothingFound = named(commandPalette.contentItem, "nothingFound");
                 if (!nothingFound || !nothingFound.visible || nothingFound.height <= 0 || nothingFound.parent.height <= 0) {
-                    fail(36, "The search does not say when nothing was found");
-                    return true;
+                    return fail(36, "The search does not say when nothing was found");
                 }
                 commandPalette.close();
                 // A value out of range is reported to the user, not changed silently.
@@ -1186,19 +1131,16 @@ QQC2.ApplicationWindow {
                 const message = root.lastAdjustmentMessage;
                 PresetModel.remove(adjustedUuid);
                 if (message.length === 0) {
-                    fail(33, "An adjusted value was not reported");
-                    return true;
+                    return fail(33, "An adjusted value was not reported");
                 }
                 // Resetting a built-in timer asks first, and changes nothing until confirmed.
                 const before = JSON.stringify(PresetModel.get(builtinUuid));
                 if (!PresetModel.get(builtinUuid).builtin) {
-                    fail(27, "The selected timer is not a built-in one");
-                    return true;
+                    return fail(27, "The selected timer is not a built-in one");
                 }
                 editor.requestReset();
                 if (root.pageStack.currentItem !== editor || !editor.confirming || JSON.stringify(PresetModel.get(builtinUuid)) !== before) {
-                    fail(27, "Reset to defaults did not ask first");
-                    return true;
+                    return fail(27, "Reset to defaults did not ask first");
                 }
                 // A timer stored without breaks (0 minutes: no break).
                 editor.leaving = true;
@@ -1209,16 +1151,15 @@ QQC2.ApplicationWindow {
             }
             case 5: {
                 // Its page shows no break, and does not count that as a change.
-                const shortField = findItem(editor, item => item.objectName === "shortBreakField");
-                const longField = findItem(editor, item => item.objectName === "longBreakField");
+                const shortField = named(editor, "shortBreakField");
+                const longField = named(editor, "longBreakField");
                 if (!shortField || !longField || shortField.value !== 0 || longField.value !== 0 || editor.modified) {
-                    fail(50, "A timer without breaks opened with breaks, or as changed: "
-                         + (shortField ? shortField.value : "missing") + ", " + (longField ? longField.value : "missing")
-                         + ", modified " + editor.modified);
-                    return true;
+                    return fail(50, "A timer without breaks opened with breaks, or as changed: "
+                                + (shortField ? shortField.value : "missing") + ", " + (longField ? longField.value : "missing")
+                                + ", modified " + editor.modified);
                 }
                 // What is typed is taken whole: "-5" is below the minimum (not 5), "abc7" no number (not 7).
-                const workField = findItem(editor, item => item.objectName === "workField");
+                const workField = named(editor, "workField");
                 const typedValue = (numberField, text) => {
                     const input = findItem(numberField, item => item.cursorPosition !== undefined);
                     input.text = text;
@@ -1234,9 +1175,8 @@ QQC2.ApplicationWindow {
                 const typedText = workField ? typedValue(workField, "abc7") : NaN;
                 if (!workField || workBefore === workField.from || typedShort !== shortField.from
                         || typedWork !== workField.from || restoredWork !== workBefore || typedText !== workBefore) {
-                    fail(64, "A number typed with a sign, or text that is no number, was misread: \"-5\" gave " + typedShort + " and "
-                         + typedWork + ", \"abc7\" over " + restoredWork + " gave " + typedText);
-                    return true;
+                    return fail(64, "A number typed with a sign, or text that is no number, was misread: \"-5\" gave " + typedShort + " and "
+                                + typedWork + ", \"abc7\" over " + restoredWork + " gave " + typedText);
                 }
                 // A step (arrow keys, wheel) starts from what is typed, brought into range: a number
                 // above the maximum, not yet committed, steps down from the maximum.
@@ -1247,9 +1187,8 @@ QQC2.ApplicationWindow {
                 const steppedText = workInput.text;
                 typedValue(workField, String(workBefore));
                 if (steppedWork !== workField.to - 1 || steppedText !== String(workField.to - 1)) {
-                    fail(64, "A step did not start from the number typed: " + (workField.to + 21) + " and a step down gave "
-                         + steppedWork + " (\"" + steppedText + "\"), expected " + (workField.to - 1));
-                    return true;
+                    return fail(64, "A step did not start from the number typed: " + (workField.to + 21) + " and a step down gave "
+                                + steppedWork + " (\"" + steppedText + "\"), expected " + (workField.to - 1));
                 }
                 // The wheel steps the field being edited by its vertical turn only: a horizontal
                 // scroll (touchpad, Shift+wheel) or an event without vertical turn (the end of a
@@ -1264,52 +1203,46 @@ QQC2.ApplicationWindow {
                 typedValue(workField, String(workBefore));
                 if (!wheelSent || wheeledUp !== workBefore + 1 || wheeledSideways !== workBefore + 1
                         || wheeledNothing !== workBefore + 1) {
-                    fail(64, "The wheel stepped the field wrongly: from " + workBefore + ", up gave " + wheeledUp
-                         + ", then sideways " + wheeledSideways + " and no turn " + wheeledNothing
-                         + " (expected " + (workBefore + 1) + ")");
-                    return true;
+                    return fail(64, "The wheel stepped the field wrongly: from " + workBefore + ", up gave " + wheeledUp
+                                + ", then sideways " + wheeledSideways + " and no turn " + wheeledNothing
+                                + " (expected " + (workBefore + 1) + ")");
                 }
                 // The longest set: its preview lays out on the next tick.
-                const cyclesField = findItem(editor, item => item.objectName === "cyclesField");
+                const cyclesField = named(editor, "cyclesField");
                 if (!cyclesField) {
-                    fail(52, "The field of the cycles is missing");
-                    return true;
+                    return fail(52, "The field of the cycles is missing");
                 }
                 cyclesField.setValue(PresetModel.maxCycles);
                 return false;
             }
             case 6: {
                 // The preview of the longest set stays within its box.
-                const preview = findItem(editor, item => item.objectName === "cyclePreview");
-                const blocks = findItem(editor, item => item.objectName === "cycleBlocks");
+                const preview = named(editor, "cyclePreview");
+                const blocks = named(editor, "cycleBlocks");
                 if (!preview || !blocks || blocks.childrenRect.width > preview.width + 1) {
-                    fail(52, "The preview of a long set runs past its box: "
-                         + (blocks ? blocks.childrenRect.width : "missing") + " > " + (preview ? preview.width : "missing"));
-                    return true;
+                    return fail(52, "The preview of a long set runs past its box: "
+                                + (blocks ? blocks.childrenRect.width : "missing") + " > " + (preview ? preview.width : "missing"));
                 }
                 // A set without a long break ends with the short one, as the timer runs it: the
                 // preview is laid out on the next tick.
-                const byName = name => findItem(editor, item => item.objectName === name);
-                byName("cyclesField").setValue(4);
-                byName("workField").setValue(25);
-                byName("shortBreakField").setValue(5);
-                byName("longBreakField").setValue(0);
+                named(editor, "cyclesField").setValue(4);
+                named(editor, "workField").setValue(25);
+                named(editor, "shortBreakField").setValue(5);
+                named(editor, "longBreakField").setValue(0);
                 return false;
             }
             case 7: {
-                const preview = findItem(editor, item => item.objectName === "cyclePreview");
+                const preview = named(editor, "cyclePreview");
                 const minutes = preview ? preview.phases.map(p => p.minutes).join("/") : "missing";
                 if (minutes !== "25/5/25/5/25/5/25/5" || preview.total !== 120) {
-                    fail(70, "The preview of a set without a long break does not end with the short break: "
-                         + minutes + " = " + (preview ? preview.total : "missing") + " min");
-                    return true;
+                    return fail(70, "The preview of a set without a long break does not end with the short break: "
+                                + minutes + " = " + (preview ? preview.total : "missing") + " min");
                 }
                 // Duplicate with unsaved changes asks first, and makes no copy meanwhile.
                 const count = PresetModel.count;
                 editor.duplicate();
                 if (root.pageStack.currentItem !== editor || !editor.confirming || PresetModel.count !== count) {
-                    fail(51, "Duplicate with unsaved changes did not ask first, or copied before the answer");
-                    return true;
+                    return fail(51, "Duplicate with unsaved changes did not ask first, or copied before the answer");
                 }
                 return true;
             }
@@ -1330,7 +1263,7 @@ QQC2.ApplicationWindow {
             if (currentPage && attempts >= 3) {
                 let done = true;
                 if (appSmokePage === "settings") {
-                    checkSettings(currentPage);
+                    done = checkSettings(currentPage);
                 } else if (appSmokePage === "welcome") {
                     done = checkWelcome(currentPage);
                 } else if (appSmokePage === "presets") {
