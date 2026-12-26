@@ -324,9 +324,6 @@ void StatsModel::recompute()
         m_summary = StatsSummary();
         m_previousWorkSeconds = 0;
         m_currentRecords.clear();
-        m_completedStarts.clear();
-        m_completedStartsMaxId = 0;
-        m_completedPerDay.clear();
         m_bucketsVariant.clear();
         m_daysVariant.clear();
         Q_EMIT statsChanged();
