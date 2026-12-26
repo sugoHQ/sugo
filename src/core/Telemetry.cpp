@@ -23,19 +23,6 @@ const char kQueue[] = "Telemetry/Queue";
 const char kSyncErrorDays[] = "Telemetry/SyncErrorDays";
 constexpr int kTransferTimeoutMs = 15 * 1000;
 
-QString phaseName(TimerEngine::Phase phase)
-{
-    switch (phase) {
-    case TimerEngine::Phase::Work:
-        return QStringLiteral("work");
-    case TimerEngine::Phase::ShortBreak:
-        return QStringLiteral("short_break");
-    case TimerEngine::Phase::LongBreak:
-        return QStringLiteral("long_break");
-    }
-    return QStringLiteral("work");
-}
-
 bool isInstallId(const QString &id)
 {
     const QUuid uuid(id);
@@ -194,7 +181,7 @@ void Telemetry::recordSession(TimerEngine::Phase phase, qint64 plannedMs, bool c
     m_lastSessionRecorded = true;
     const qint64 minutes = std::clamp<qint64>((plannedMs + 30 * 1000) / (60 * 1000), 1, 240);
     record(QStringLiteral("session_ended"),
-           {{QStringLiteral("phase"), phaseName(phase)},
+           {{QStringLiteral("phase"), TimerEngine::phaseId(phase)},
             {QStringLiteral("planned_min"), static_cast<int>(minutes)},
             {QStringLiteral("completed"), completed}});
 }
@@ -220,7 +207,7 @@ void Telemetry::recordExtend(TimerEngine::Phase phase, bool afterEnd, TimerEngin
         break;
     }
     record(QStringLiteral("timer_extended"),
-           {{QStringLiteral("phase"), phaseName(phase)},
+           {{QStringLiteral("phase"), TimerEngine::phaseId(phase)},
             {QStringLiteral("moment"), afterEnd ? QStringLiteral("ended") : QStringLiteral("running")},
             {QStringLiteral("source"), from},
             {QStringLiteral("minutes"), std::clamp((seconds + 30) / 60, 1, 60)}});
@@ -232,7 +219,8 @@ void Telemetry::recordRestore(TimerEngine::Phase phase, const QString &result)
     if (!m_enabled || !results.contains(result)) {
         return;
     }
-    record(QStringLiteral("session_restored"), {{QStringLiteral("phase"), phaseName(phase)}, {QStringLiteral("result"), result}});
+    record(QStringLiteral("session_restored"),
+           {{QStringLiteral("phase"), TimerEngine::phaseId(phase)}, {QStringLiteral("result"), result}});
 }
 
 void Telemetry::tourEnded(int step, bool skipped)

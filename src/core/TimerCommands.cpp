@@ -176,20 +176,8 @@ QString TimerCommands::status() const
         stateStr = QStringLiteral("running");
     }
 
-    QString phaseStr;
-    switch (m_engine->phase()) {
-    case TimerEngine::Phase::Work:
-        phaseStr = QStringLiteral("work");
-        break;
-    case TimerEngine::Phase::ShortBreak:
-        phaseStr = QStringLiteral("short_break");
-        break;
-    case TimerEngine::Phase::LongBreak:
-        phaseStr = QStringLiteral("long_break");
-        break;
-    }
-
-    return QStringLiteral("%1:%2:%3").arg(stateStr, phaseStr, QString::number(m_engine->remainingSeconds()));
+    return QStringLiteral("%1:%2:%3").arg(stateStr, TimerEngine::phaseId(m_engine->phase()),
+                                             QString::number(m_engine->remainingSeconds()));
 }
 
 TimerCommands::UrlCommand TimerCommands::parseUrl(const QUrl &url)

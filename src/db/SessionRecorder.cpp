@@ -12,22 +12,6 @@
 
 Q_LOGGING_CATEGORY(lcSessionRecorder, "sugo.db.sessions")
 
-namespace
-{
-SessionKind kindFor(TimerEngine::Phase phase)
-{
-    switch (phase) {
-    case TimerEngine::Phase::Work:
-        return SessionKind::Work;
-    case TimerEngine::Phase::ShortBreak:
-        return SessionKind::ShortBreak;
-    case TimerEngine::Phase::LongBreak:
-        return SessionKind::LongBreak;
-    }
-    Q_UNREACHABLE_RETURN(SessionKind::Work);
-}
-} // namespace
-
 SessionRecorder::SessionRecorder(TimerEngine *engine, PresetModel *presets, SessionRepository *repository, QObject *parent)
     : QObject(parent)
     , m_presets(presets)
@@ -43,6 +27,19 @@ SessionRecorder::SessionRecorder(TimerEngine *engine, PresetModel *presets, Sess
     m_retryTimer.setSingleShot(true);
     m_retryTimer.setInterval(60 * 1000);
     connect(&m_retryTimer, &QTimer::timeout, this, &SessionRecorder::storeUnsaved);
+}
+
+SessionKind SessionRecorder::kindFor(TimerEngine::Phase phase)
+{
+    switch (phase) {
+    case TimerEngine::Phase::Work:
+        return SessionKind::Work;
+    case TimerEngine::Phase::ShortBreak:
+        return SessionKind::ShortBreak;
+    case TimerEngine::Phase::LongBreak:
+        return SessionKind::LongBreak;
+    }
+    Q_UNREACHABLE_RETURN(SessionKind::Work);
 }
 
 bool SessionRecorder::store(const SessionRecord &record, bool late)

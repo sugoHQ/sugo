@@ -184,6 +184,32 @@ private Q_SLOTS:
         QVERIFY(f.engine.isRunning());
     }
 
+    void statusNamesEveryPhase()
+    {
+        // Scripts read these words over D-Bus.
+        Fixture f;
+        f.engine.setCyclesBeforeLong(2);
+        QCOMPARE(f.commands.status(), QStringLiteral("idle:work:1500"));
+        QVERIFY(f.commands.start().ok());
+        QCOMPARE(f.commands.status(), QStringLiteral("running:work:1500"));
+
+        f.clock.advanceSeconds(25 * 60);
+        f.engine.refresh();
+        QCOMPARE(f.commands.status(), QStringLiteral("idle:short_break:300"));
+        QVERIFY(f.commands.start().ok());
+        QCOMPARE(f.commands.status(), QStringLiteral("running:short_break:300"));
+
+        f.clock.advanceSeconds(5 * 60);
+        f.engine.refresh();
+        QVERIFY(f.commands.start().ok());
+        f.clock.advanceSeconds(25 * 60);
+        f.engine.refresh();
+        QCOMPARE(f.commands.status(), QStringLiteral("idle:long_break:900"));
+        QVERIFY(f.commands.start().ok());
+        QVERIFY(f.commands.pause().ok());
+        QCOMPARE(f.commands.status(), QStringLiteral("paused:long_break:900"));
+    }
+
     void statusAndPresets()
     {
         Fixture f;

@@ -87,6 +87,19 @@ double TimerEngine::progress() const
     return std::clamp(1.0 - double(remainingMs()) / double(m_plannedMs), 0.0, 1.0);
 }
 
+QString TimerEngine::phaseId(Phase phase)
+{
+    switch (phase) {
+    case Phase::Work:
+        return QStringLiteral("work");
+    case Phase::ShortBreak:
+        return QStringLiteral("short_break");
+    case Phase::LongBreak:
+        return QStringLiteral("long_break");
+    }
+    Q_UNREACHABLE_RETURN(QString());
+}
+
 TimerEngine::State TimerEngine::stateFor(Phase phase)
 {
     switch (phase) {
