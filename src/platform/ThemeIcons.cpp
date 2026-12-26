@@ -31,61 +31,34 @@ bool ThemeIcons::isTileIcon(const QString &name)
 
 namespace {
 
-// `color` as SVG stop-color values spell it: "#rrggbb".
-QString hexColor(const QColor &color)
-{
-    return color.name(QColor::HexRgb);
-}
-
 // The tile SVG keeps its dark tile (the gradient called "tile"); every other gradient of the
 // file is repainted in shades of `color`, spread from lighter to darker along its stops, so
 // the drawn part keeps some depth instead of turning into one flat colour.
 QString repaintGlyphGradients(const QString &svg, const QColor &color)
 {
     static const QRegularExpression gradient(
-        QStringLiteral("<linearGradient\\b[^>]*\\bid=\"(?!tile\")([^\"]*)\"[^>]*>(.*?)</linearGradient>"),
+        QStringLiteral("<linearGradient\\b[^>]*\\bid=\"(?!tile\")[^\"]*\"[^>]*>(.*?)</linearGradient>"),
         QRegularExpression::DotMatchesEverythingOption);
-    static const QRegularExpression stop(
-        QStringLiteral("(stop-color\\s*=\\s*\")#[0-9a-fA-F]{3,8}(\")"));
+    static const QRegularExpression stopColor(
+        QStringLiteral("stop-color\\s*=\\s*\"(#[0-9a-fA-F]{3,8})\""));
 
+    // Everything but the stop colours is copied as it is: `copied` is how far into `svg` that got.
     QString result;
-    qsizetype cursor = 0;
-    const auto append = [&](qsizetype from, qsizetype to) {
-        result += QStringView(svg).sliced(from, to - from);
-    };
-
-    QRegularExpressionMatchIterator gradients = gradient.globalMatch(svg);
-    while (gradients.hasNext()) {
-        const QRegularExpressionMatch match = gradients.next();
-        const QString stops = match.captured(2);
-        // The stops are counted first, so the shades spread over all of them.
-        int stopCount = 0;
-        for (const QRegularExpressionMatch &one : stop.globalMatch(stops)) {
-            Q_UNUSED(one);
-            ++stopCount;
-        }
-
-        QString repainted;
-        qsizetype stopCursor = 0;
+    qsizetype copied = 0;
+    for (const QRegularExpressionMatch &match : gradient.globalMatch(svg)) {
+        const QString stops = match.captured(1);
+        const qsizetype stopCount = stops.count(stopColor);
         int index = 0;
-        for (const QRegularExpressionMatch &one : stop.globalMatch(stops)) {
+        for (const QRegularExpressionMatch &stop : stopColor.globalMatch(stops)) {
             const qreal part = stopCount > 1 ? qreal(index) / qreal(stopCount - 1) : 0.0;
-            repainted += QStringView(stops).sliced(stopCursor, one.capturedStart() - stopCursor);
-            repainted += one.captured(1);
-            repainted += hexColor(color.lighter(int(140 - 55 * part)));
-            repainted += one.captured(2);
-            stopCursor = one.capturedEnd();
+            const qsizetype colorStart = match.capturedStart(1) + stop.capturedStart(1);
+            result += QStringView(svg).sliced(copied, colorStart - copied);
+            result += color.lighter(int(140 - 55 * part)).name();
+            copied = colorStart + stop.capturedLength(1);
             ++index;
         }
-        repainted += QStringView(stops).sliced(stopCursor);
-
-        append(cursor, match.capturedStart());
-        append(match.capturedStart(), match.capturedStart(2));
-        result += repainted;
-        append(match.capturedEnd(2), match.capturedEnd());
-        cursor = match.capturedEnd();
     }
-    append(cursor, svg.size());
+    result += QStringView(svg).sliced(copied);
     return result;
 }
 
