@@ -5,25 +5,28 @@ import stream.sugo.app
 
 /**
  * A row of a FormSection: the title and a description on the left, the control on the right, or
- * under the text when it would leave the text too little room. With `stacked` the control always
- * takes the full width under the text (an icon grid, a long field).
+ * under the text when it would leave the text too little room.
  */
 Item {
     id: row
 
     property string title
     property string description
-    property bool stacked: false
     /// No line above it (the first row of a section).
     property bool first: false
+    /// The title as a heading (the first row of a section that explains the others).
+    property bool emphasized: false
+    /// Disabled, the whole text fades; else only the title turns subtle.
+    property bool fadeWhenDisabled: false
     /// Every text `description` can show, when it changes with a state: the row keeps the
     /// height of the tallest, so nothing moves when the description changes.
     property var descriptionVariants: []
-    /// How far the line above the row reaches past its sides: to the edges of the card, whose
-    /// rows are this far from them.
-    property real separatorOverhang: Theme.settingsRowPaddingX
+    /// The height of the description shown, and the room the row keeps for its variants
+    /// (smoke checks: both follow the text at once, while the layout catches up later).
+    readonly property real descriptionHeight: descriptionText.implicitHeight
+    readonly property real descriptionRoom: descriptionText.reservedHeight
     /// The control sits beside the text (else under it).
-    readonly property bool sideBySide: !stacked && controlHolder.children.length > 0
+    readonly property bool sideBySide: controlHolder.children.length > 0
         && width - controlHolder.implicitWidth - layout.columnSpacing >= Theme.settingsRowTextMinWidth
     default property alias control: controlHolder.data
 
@@ -32,10 +35,11 @@ Item {
     Accessible.role: Accessible.Grouping
     Accessible.name: title
 
+    // The line above the row, across the whole card.
     Rectangle {
         visible: !row.first
-        x: -row.separatorOverhang
-        width: parent.width + row.separatorOverhang * 2
+        x: -Theme.settingsRowPaddingX
+        width: parent.width + Theme.settingsRowPaddingX * 2
         height: Theme.hairline
         color: Theme.border
     }
@@ -58,12 +62,15 @@ Item {
             Layout.minimumHeight: row.descriptionVariants.length > 0
                                   ? titleText.implicitHeight + descriptionText.reservedHeight + spacing * 3 : 0
             spacing: Theme.hairline
+            opacity: row.enabled || !row.fadeWhenDisabled ? 1 : 0.5
             Item { visible: row.descriptionVariants.length > 0; Layout.fillHeight: true }
             Text {
                 id: titleText
+                visible: row.title.length > 0
                 text: row.title
-                color: row.enabled ? Theme.foreground : Theme.subtle
-                font.pixelSize: Theme.fontBody
+                color: row.enabled || row.fadeWhenDisabled ? Theme.foreground : Theme.subtle
+                font.pixelSize: row.emphasized ? Theme.fontTitle : Theme.fontBody
+                font.weight: row.emphasized ? Font.DemiBold : Font.Normal
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }

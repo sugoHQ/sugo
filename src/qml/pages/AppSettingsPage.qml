@@ -856,158 +856,20 @@ QQC2.Page {
         }
     }
 
-    /// A titled group of setting rows, shown when its category is chosen: a small heading over a
-    /// card of rows.
-    component SettingsCard: ColumnLayout {
+    /// A titled card of setting rows, shown when its category is chosen.
+    component SettingsCard: FormSection {
         id: card
-        property string title
-        property string iconName
         required property string category
         /// False hides the card in every category (a setting this copy of Sugo does not have).
         property bool available: true
-        default property alias rows: rowsColumn.data
 
         visible: card.available && page.category === card.category
-        Layout.fillWidth: true
-        Layout.topMargin: card.title.length > 0 ? Theme.spaceLg : 0
-        spacing: Theme.spaceSm
-
-        Text {
-            visible: card.title.length > 0
-            text: card.title
-            color: Theme.muted
-            font.pixelSize: Theme.fontCaption
-            font.weight: Font.Medium
-            Layout.fillWidth: true
-            elide: Text.ElideRight
-        }
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: rowsColumn.implicitHeight
-            radius: Theme.radiusLg
-            color: Theme.card
-            border.width: Theme.hairline
-            border.color: Theme.border
-
-            ColumnLayout {
-                id: rowsColumn
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.leftMargin: Theme.settingsRowPaddingX
-                anchors.rightMargin: Theme.settingsRowPaddingX
-                spacing: 0
-            }
-        }
     }
 
-    /// One setting: title and description on the left, controls on the right, or under the text
-    /// when they would leave it too little room.
-    component SettingRow: Item {
-        id: row
-        property string title
-        property string description
-        property bool first: false
-        /// The title as a heading (the first row of a card that explains the others).
-        property bool emphasized: false
-        /// Every text `description` can show, when it changes with a state: the row keeps the
-        /// height of the tallest, so nothing moves when the description changes.
-        property var descriptionVariants: []
-        /// The height of the description shown, and the room the row keeps for its variants
-        /// (smoke checks: both follow the text at once, while the layout catches up later).
-        readonly property real descriptionHeight: descriptionText.implicitHeight
-        readonly property real descriptionRoom: descriptionText.reservedHeight
-        /// The controls sit beside the text (else under it).
-        readonly property bool sideBySide: controlBox.children.length > 0
-            && width - controlBox.implicitWidth - grid.columnSpacing >= Theme.settingsRowTextMinWidth
-        default property alias controls: controlBox.data
-
-        Layout.fillWidth: true
-        implicitHeight: Math.max(Theme.settingsRowMinHeight, grid.implicitHeight + Theme.settingsRowPaddingY * 2)
-
-        // The line above the row, across the whole card.
-        Rectangle {
-            visible: !row.first
-            x: -Theme.settingsRowPaddingX
-            width: row.width + Theme.settingsRowPaddingX * 2
-            height: Theme.hairline
-            color: Theme.border
-        }
-
-        GridLayout {
-            id: grid
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            columns: row.sideBySide ? 2 : 1
-            columnSpacing: Theme.spaceXl
-            rowSpacing: Theme.spaceMd
-
-            ColumnLayout {
-                id: textColumn
-                Layout.fillWidth: true
-                Layout.preferredWidth: 0
-                Layout.alignment: Qt.AlignVCenter
-                // With variants, as tall as the title and the tallest of them; the text shown sits
-                // in the middle of that room, in line with the controls. The two fillers make three
-                // gaps, all counted, or the tallest text would push the row taller.
-                Layout.minimumHeight: row.descriptionVariants.length > 0
-                                      ? titleText.implicitHeight + descriptionText.reservedHeight + spacing * 3 : 0
-                spacing: Theme.hairline
-                opacity: row.enabled ? 1 : 0.5
-                Item { visible: row.descriptionVariants.length > 0; Layout.fillHeight: true }
-                Text {
-                    id: titleText
-                    Layout.fillWidth: true
-                    visible: text.length > 0
-                    text: row.title
-                    color: Theme.foreground
-                    font.pixelSize: row.emphasized ? Theme.fontTitle : Theme.fontBody
-                    font.weight: row.emphasized ? Font.DemiBold : Font.Normal
-                    wrapMode: Text.WordWrap
-                }
-                SmallText {
-                    id: descriptionText
-                    visible: row.description.length > 0
-                    text: row.description
-                    readonly property real reservedHeight: {
-                        let height = 0;
-                        for (let i = 0; i < descriptionMeasures.count; ++i) {
-                            const measure = descriptionMeasures.itemAt(i);
-                            if (measure) {
-                                height = Math.max(height, measure.implicitHeight);
-                            }
-                        }
-                        return height;
-                    }
-
-                    // The variants, never shown: their heights at this width.
-                    Repeater {
-                        id: descriptionMeasures
-                        model: row.descriptionVariants
-                        delegate: Text {
-                            required property string modelData
-                            visible: false
-                            width: descriptionText.width
-                            text: modelData
-                            font: descriptionText.font
-                            wrapMode: Text.WordWrap
-                        }
-                    }
-                }
-                Item { visible: row.descriptionVariants.length > 0; Layout.fillHeight: true }
-            }
-
-            RowLayout {
-                id: controlBox
-                // A row of text only leaves the text the whole width.
-                visible: children.length > 0
-                Layout.alignment: row.sideBySide ? (Qt.AlignRight | Qt.AlignVCenter) : Qt.AlignLeft
-                // Under the text, a field takes the row's width.
-                Layout.fillWidth: !row.sideBySide
-                spacing: Theme.spaceSm
-            }
-        }
+    /// One setting. The row itself is no group for screen readers: its control carries the name.
+    component SettingRow: FormRow {
+        fadeWhenDisabled: true
+        Accessible.ignored: true
     }
 
     /// A timer in the Timers category: its name and durations; a click opens its page.
@@ -1353,7 +1215,6 @@ QQC2.Page {
             SettingsCard {
                 category: "general"
                 title: i18n("Appearance")
-                iconName: "preferences-desktop-theme"
                 SettingRow {
                     first: true
                     title: i18n("Color scheme")
@@ -1381,7 +1242,6 @@ QQC2.Page {
             SettingsCard {
                 category: "general"
                 title: i18n("Startup")
-                iconName: "system-run"
                 SettingRow {
                     first: true
                     title: i18n("Start Sugo automatically when I log in")
@@ -1406,7 +1266,6 @@ QQC2.Page {
                 category: "general"
                 available: UpdateChecker.canInstall
                 title: i18n("Updates")
-                iconName: "system-software-update"
                 SettingRow {
                     first: true
                     title: i18n("Check for updates automatically")
@@ -1439,7 +1298,6 @@ QQC2.Page {
             SettingsCard {
                 category: "general"
                 title: DesktopStyle.macos ? i18n("Menu bar") : i18n("System tray")
-                iconName: "notifications"
                 SettingRow {
                     id: trayRow
                     // The tray can appear or go while the page is open: the explanation is a
@@ -1548,7 +1406,6 @@ QQC2.Page {
                 category: "general"
                 available: DesktopStyle.macos
                 title: i18n("Dock")
-                iconName: "preferences-desktop"
                 SettingRow {
                     first: true
                     title: i18n("Show the minutes left on the Dock icon")
@@ -1568,7 +1425,6 @@ QQC2.Page {
             SettingsCard {
                 category: "sounds"
                 title: i18n("Sounds")
-                iconName: "audio-volume-high"
                 SettingRow {
                     first: true
                     title: i18n("Phase sound")
@@ -1704,7 +1560,6 @@ QQC2.Page {
             SettingsCard {
                 category: "focus"
                 title: i18n("Screen")
-                iconName: "brightness-high"
                 SettingRow {
                     first: true
                     title: i18n("Keep the screen awake during work sessions")
@@ -1724,7 +1579,6 @@ QQC2.Page {
                 category: "focus"
                 available: DesktopStyle.macos
                 title: i18n("Focus while working")
-                iconName: "notifications-disabled"
                 // One row: what the shortcuts are for, where installing them got, and the button.
                 // Every state's text is in the variants, so the card keeps its height.
                 FocusShortcutsStatus {
@@ -1751,7 +1605,6 @@ QQC2.Page {
             SettingsCard {
                 category: "focus"
                 title: i18n("Streak and notes")
-                iconName: "games-highscores"
                 SettingRow {
                     first: true
                     title: i18n("Protect daily streak over weekends")
@@ -1769,7 +1622,6 @@ QQC2.Page {
                 id: calendarCard
                 category: "calendar"
                 title: i18n("Calendar")
-                iconName: "view-calendar"
 
                 SettingRow {
                     first: true
@@ -2216,7 +2068,6 @@ QQC2.Page {
                 objectName: "syncCard"
                 category: "sync"
                 title: i18n("Sugo Sync")
-                iconName: "refresh"
 
                 // --- Signed out -------------------------------------------------------------
                 SettingRow {
@@ -2412,7 +2263,6 @@ QQC2.Page {
                 category: "sync"
                 available: page.syncLinked && page.syncDevices.length > 0
                 title: i18n("Devices")
-                iconName: "computer"
 
                 Repeater {
                     model: page.syncDevices
@@ -2457,7 +2307,6 @@ QQC2.Page {
                 category: "sync"
                 available: page.syncLinked || page.syncWaiting
                 title: i18n("Account")
-                iconName: "user-identity"
 
                 SettingRow {
                     first: true
@@ -2502,7 +2351,6 @@ QQC2.Page {
                 objectName: "syncComingSoonCard"
                 category: "sync"
                 title: i18n("Coming to Sugo Sync")
-                iconName: "appointment-soon"
 
                 SettingRow {
                     first: true
@@ -2528,7 +2376,6 @@ QQC2.Page {
             SettingsCard {
                 category: "advanced"
                 title: i18n("Data management")
-                iconName: "server-database"
                 SettingRow {
                     first: true
                     title: i18n("Backup and restore")
@@ -2583,7 +2430,6 @@ QQC2.Page {
             SettingsCard {
                 category: "advanced"
                 title: i18n("Privacy")
-                iconName: "security-high"
                 SettingRow {
                     first: true
                     title: i18n("Share anonymous usage statistics")
@@ -2597,7 +2443,6 @@ QQC2.Page {
                 // D-Bus and KRunner on Linux, sugo:// links on macOS.
                 available: AppSettings.externalControlSupported
                 title: DesktopStyle.macos ? i18n("Shortcuts and Automation") : i18n("Global Shortcuts and Automation")
-                iconName: "configure-shortcuts"
                 SettingRow {
                     first: true
                     title: i18n("Allow other programs to control the timer")
@@ -2623,7 +2468,6 @@ QQC2.Page {
             SettingsCard {
                 category: "advanced"
                 title: i18n("Troubleshooting & Diagnostics")
-                iconName: "tools-report-bug"
                 SettingRow {
                     first: true
                     title: i18n("Diagnostic report")
@@ -2696,7 +2540,6 @@ QQC2.Page {
             SettingsCard {
                 category: "about"
                 title: i18n("Updates")
-                iconName: "system-software-update"
 
                 // One row: what the updates are doing on the left, in a place of two lines whatever
                 // it says, and what can be done about it on the right, so the card keeps its height.
@@ -2809,7 +2652,6 @@ QQC2.Page {
             SettingsCard {
                 category: "about"
                 title: i18n("Links")
-                iconName: "external"
                 LinkRow {
                     first: true
                     text: i18n("Report a bug")
@@ -2824,7 +2666,6 @@ QQC2.Page {
             SettingsCard {
                 category: "about"
                 title: i18n("License & credits")
-                iconName: "license"
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.settingsRowPaddingY
