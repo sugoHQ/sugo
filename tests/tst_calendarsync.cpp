@@ -1984,6 +1984,52 @@ private Q_SLOTS:
         QVERIFY(m_sync->lastError().isEmpty());
     }
 
+    void aForbiddenLookupForTheOldPasswordIsNotFollowedByAnother_data()
+    {
+        QTest::addColumn<QByteArray>("path");
+        QTest::addColumn<int>("requests");
+        QTest::newRow("root") << QByteArray("/remote.php/dav/") << 1;
+        QTest::newRow("principal") << QByteArray("/remote.php/dav/principals/users/alice/") << 2;
+    }
+
+    void aForbiddenLookupForTheOldPasswordIsNotFollowedByAnother()
+    {
+        // A 403 to the root or to the principal sends the lookup to the usual place of the login
+        // name's calendars, but not once the account it was for has changed.
+        QFETCH(QByteArray, path);
+        QFETCH(int, requests);
+        m_server->forbiddenPropfindPath = path;
+        m_server->hold = [path](const FakeServer::Request &req) {
+            return req.method == "PROPFIND" && req.path == path;
+        };
+        m_server->expectedAuth = basic(QStringLiteral("alice"), kPassword);
+        m_sync->setServerUrl(m_server->base());
+        m_sync->setUsername(QStringLiteral("alice"));
+        m_sync->setPassword(kPassword);
+        m_sync->refreshCalendars();
+        QTRY_COMPARE(m_server->heldCount(), 1);
+        m_sync->setPassword(QStringLiteral("rotated")); // while the 403 is on its way
+        QCOMPARE(m_sync->status(), CalendarSync::Working);
+        m_server->releaseHeld();
+        QTRY_VERIFY(m_sync->status() != CalendarSync::Working);
+        QTest::qWait(50);
+        QCOMPARE(m_server->count("PROPFIND"), requests);
+        QCOMPARE(m_sync->status(), CalendarSync::NotConfigured);
+        QVERIFY(m_sync->lastError().isEmpty());
+        QVERIFY(!m_sync->isSendingPaused());
+        QVERIFY(m_sync->calendars().isEmpty());
+
+        // The lookup given up counts as finished, once: the next one runs, and only one at a time.
+        m_server->hold = nullptr;
+        m_server->forbiddenPropfindPath.clear();
+        m_server->expectedAuth = basic(QStringLiteral("alice"), QStringLiteral("rotated"));
+        m_sync->refreshCalendars();
+        m_sync->refreshCalendars();
+        QTRY_COMPARE(m_sync->calendars().size(), 2);
+        QTest::qWait(50);
+        QCOMPARE(m_server->count("PROPFIND"), requests + 3);
+    }
+
     void calendarsOfTheOldServerNeverFillTheNewOnesList()
     {
         m_server->expectedAuth = basic(QStringLiteral("alice"), kPassword);
