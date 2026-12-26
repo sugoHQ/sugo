@@ -566,6 +566,9 @@ void SyncAccount::createDataKey()
         v.dataKey = std::move(dataKey);
         v.recoveryCode = std::move(code);
     });
+    if (!stillIn(Phase::WaitingForKey)) {
+        return; // signed out meanwhile: the server must not get a copy whose code nobody will see
+    }
     if (!saved) {
         Q_EMIT keyringWriteFailed();
         scheduleKeyStep(KeyStep::List, kRetrySeconds);
@@ -589,6 +592,9 @@ void SyncAccount::uploadRecovery()
                 v.dataKey = SecretBytes();
                 v.recoveryCode = SecretBytes();
             });
+            if (!stillIn(Phase::WaitingForKey)) {
+                return;
+            }
             runKeyStep(KeyStep::List);
             return;
         }
@@ -654,7 +660,11 @@ void SyncAccount::receiveKey(const QJsonObject &json)
         return;
     }
     // Stored before the server hears of it: K can never be lost in between.
-    if (!m_secrets->update([&](SyncSecrets::Values &v) { v.dataKey = std::move(*dataKey); })) {
+    const bool saved = m_secrets->update([&](SyncSecrets::Values &v) { v.dataKey = std::move(*dataKey); });
+    if (!stillIn(Phase::WaitingForKey)) {
+        return;
+    }
+    if (!saved) {
         Q_EMIT keyringWriteFailed();
         scheduleKeyStep(KeyStep::PollKey, kRetrySeconds); // the box can be read again
         return;
@@ -814,7 +824,8 @@ void SyncAccount::dropMismatchedKey()
     // not used, and polling stops until waitForKey(), as for a key refused on arrival.
     m_keyTimer.stop();
     setVerifierMismatch(true);
-    if (!m_secrets->update([](SyncSecrets::Values &v) { v.dataKey = SecretBytes(); })) {
+    const bool removed = m_secrets->update([](SyncSecrets::Values &v) { v.dataKey = SecretBytes(); });
+    if (!removed && stillIn(Phase::WaitingForKey)) {
         // Still in the keyring: never used (this device cannot become ready with it), and removed
         // again later, the verifier read once more meanwhile.
         Q_EMIT keyringWriteFailed();
@@ -1047,7 +1058,11 @@ void SyncAccount::useRecoveryCode(const QString &text)
         }
         m_keyTimer.stop();
         // Stored before the server hears of it, as a key from another device.
-        if (!m_secrets->update([&](SyncSecrets::Values &v) { v.dataKey = std::move(*dataKey); })) {
+        const bool saved = m_secrets->update([&](SyncSecrets::Values &v) { v.dataKey = std::move(*dataKey); });
+        if (!stillIn(Phase::WaitingForKey)) {
+            return;
+        }
+        if (!saved) {
             Q_EMIT keyringWriteFailed();
             scheduleKeyStep(KeyStep::PollKey, keyPollSeconds());
             return;
@@ -1133,7 +1148,11 @@ void SyncAccount::regenerateRecoveryCode()
     // (resumePendingRecovery()) and make this one stop working.
     const bool olderKept = !m_secrets->values().pendingRecoveryCode.isEmpty();
     const SecretBytes kept = pending->code.copy();
-    if (!m_secrets->update([&](SyncSecrets::Values &v) { v.pendingRecoveryCode = kept.copy(); })) {
+    const bool saved = m_secrets->update([&](SyncSecrets::Values &v) { v.pendingRecoveryCode = kept.copy(); });
+    if (!stillIn(Phase::Ready)) {
+        return; // signed out meanwhile: the code was never sent, so nothing is lost with it
+    }
+    if (!saved) {
         if (olderKept) {
             m_regenerating = false;
             Q_EMIT keyringWriteFailed();
@@ -1189,6 +1208,9 @@ void SyncAccount::resumePendingRecovery()
 void SyncAccount::dropPendingRecovery()
 {
     const bool removed = m_secrets->update([](SyncSecrets::Values &v) { v.pendingRecoveryCode = SecretBytes(); });
+    if (!stillIn(Phase::Ready)) {
+        return; // the sign-out removes the code with everything else
+    }
     // A refused removal is remembered outside the keyring, so the next start does not send it.
     if (removed) {
         m_settings->remove(key(kRecoveryPendingDropped));
@@ -1229,6 +1251,9 @@ void SyncAccount::sendRecovery()
         m_regenerating = false;
         if (!reply.ok()) {
             dropPendingRecovery();
+            if (!stillIn(Phase::Ready)) {
+                return;
+            }
             if (!pending->mayHaveArrived) {
                 writeSetting(kRecoveryUpdatedAt, pending->previousStamp); // the server kept the old copy
                 Settings::sync(*m_settings);
@@ -1242,10 +1267,11 @@ void SyncAccount::sendRecovery()
             v.recoveryCode = std::move(pending->code);
             v.pendingRecoveryCode = SecretBytes();
         });
-        if (!saved) {
+        if (!saved && stillIn(Phase::Ready)) {
             Q_EMIT keyringWriteFailed();
         }
-        // The old code no longer works: the new one must be seen even if it was not stored.
+        // The old code no longer works: the new one must be seen even if it was not stored, and even
+        // if this device was signed out meanwhile.
         Q_EMIT recoveryCodeCreated(text);
         if (saved) {
             recordRecoveryUpload();

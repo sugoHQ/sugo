@@ -483,6 +483,9 @@ bool SyncApi::takeTokens(const QJsonObject &json)
     // keyring before anything else (SyncSecrets keeps it in memory if that fails).
     const quint64 gen = m_generation;
     if (!m_secrets->setRefreshToken(refreshToken)) {
+        if (gen != m_generation) {
+            return false; // signed out during the keyring's prompt: there is no token to save any more
+        }
         Q_EMIT tokenNotSaved();
         if (gen != m_generation) {
             return false;

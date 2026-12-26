@@ -279,6 +279,9 @@ Q_SIGNALS:
 
 private:
     void setPhase(Phase phase);
+    /// Still in `phase`, with no sign-out under way. Checked again after every write of the secrets:
+    /// the keyring's prompt runs an event loop, in which the user may sign out.
+    bool stillIn(Phase phase) const { return m_phase == phase && !m_signingOut; }
     void setKeyringAvailable(bool available);
     void setDeviceLimitReached(bool reached);
     void pollToken();
