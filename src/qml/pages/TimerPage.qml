@@ -30,6 +30,7 @@ QQC2.Page {
 
     // --- The cycle, as segments: work, break, work, break… and the long break at the end ---
 
+    /// Each phase of the set: whether it is work, its round (the work and the break after it), its length.
     readonly property var segments: {
         const cycles = TimerEngine.cyclesBeforeLong;
         const work = Math.max(1, TimerEngine.workSeconds);
@@ -38,12 +39,12 @@ QQC2.Page {
         const list = [];
         const count = Math.max(1, cycles);
         for (let i = 0; i < count; ++i) {
-            list.push({ work: true, seconds: work, label: cycles > 0 ? i18n("Work %1", i + 1) : i18n("Work") });
+            list.push({ work: true, round: i + 1, seconds: work });
             const last = i === count - 1;
             if (last && cycles > 0 && longBreak > 0) {
-                list.push({ work: false, seconds: longBreak, label: i18n("Long break") });
+                list.push({ work: false, round: i + 1, seconds: longBreak });
             } else if (shortBreak > 0) {
-                list.push({ work: false, seconds: shortBreak, label: i18n("Short break") });
+                list.push({ work: false, round: i + 1, seconds: shortBreak });
             }
         }
         return list;
@@ -53,31 +54,15 @@ QQC2.Page {
     readonly property int currentSegment: {
         const done = TimerEngine.completedCycles;
         if (isWorkPhase) {
-            const wanted = Math.min(done, Math.max(0, TimerEngine.cyclesBeforeLong - 1));
-            let works = 0;
-            for (let i = 0; i < segments.length; ++i) {
-                if (segments[i].work) {
-                    if (works === wanted) {
-                        return i;
-                    }
-                    ++works;
-                }
-            }
-            return 0;
+            const wanted = Math.min(done + 1, Math.max(1, TimerEngine.cyclesBeforeLong));
+            return Math.max(0, segments.findIndex(s => s.work && s.round === wanted));
         }
         if (TimerEngine.phase === TimerEngine.Phase.LongBreak) {
             return segments.length - 1;
         }
         // The break after the work just finished.
-        let works = 0;
-        for (let i = 0; i < segments.length; ++i) {
-            if (segments[i].work) {
-                ++works;
-            } else if (works >= Math.max(1, done)) {
-                return i;
-            }
-        }
-        return segments.length - 1;
+        const index = segments.findIndex(s => !s.work && s.round >= done);
+        return index >= 0 ? index : segments.length - 1;
     }
 
     readonly property string phaseText: {
@@ -113,15 +98,8 @@ QQC2.Page {
     readonly property real trackWidth: Math.max(0, Math.min(Theme.cycleTrackWidth, page.width - Theme.space2xl * 2))
 
     /// The round of the set the timer is in (the work phase, or the work before this break).
-    readonly property int round: {
-        let works = 0;
-        for (let i = 0; i <= currentSegment && i < segments.length; ++i) {
-            if (segments[i].work) {
-                ++works;
-            }
-        }
-        return Math.max(1, works);
-    }
+    /// The index is kept inside the list, which may have just become shorter.
+    readonly property int round: segments[Math.min(currentSegment, segments.length - 1)].round
     /// How long a whole set lasts, as the timer's page says it.
     readonly property string setDuration: {
         const total = Math.round(segments.reduce((sum, s) => sum + s.seconds, 0) / 60);
