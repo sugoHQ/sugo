@@ -2525,6 +2525,98 @@ private Q_SLOTS:
         QCOMPARE(m_sync->pendingCount(), 0);
     }
 
+    /// The queue of an installed version must be read, and written again, exactly as it is.
+    void storedQueueKeepsItsFormat()
+    {
+        m_sync->setEnabled(true);
+        m_sync->setIncludeNote(true);
+        m_sync.reset();
+
+        // JSON written with ' for ", to be readable (moc does not understand raw strings here).
+        const auto json = [](const char *text) { return QString::fromLatin1(text).replace(QLatin1Char('\''), QLatin1Char('"')); };
+        // Of an account that is not set up here, so nothing is sent. The first id has no exact double.
+        const QString pending = json(
+            "[{'account':'caldav\\nbob\\nhttps://dav.example.net','category':'Study','durationSec':1490,'endedAtMs':1700000001500,"
+            "'id':9007199254740993,'note':'first, note','plannedSec':1500,'presetName':'Deep work','presetUuid':'uuid-1',"
+            "'startedAtMs':1700000000000,'uid':'sugo-9007199254740993-1700000000000@io.github.mineraleyt.sugo',"
+            "'urls':['https://dav.example.net/a.ics','https://dav.example.net/b.ics']}]");
+        const QString sent = json(
+            "[{'account':'caldav\\nbob\\nhttps://dav.example.net','category':'Work','durationSec':590,'endedAtMs':1700000002500,"
+            "'id':8,'note':'sent note','plannedSec':600,'presetName':'Short','presetUuid':'uuid-2',"
+            "'startedAtMs':1700000002000,'uid':'sugo-8-1700000002000@io.github.mineraleyt.sugo','urls':['https://dav.example.net/c.ics']}]");
+        // Leftovers are kept as they are, even without an account.
+        const QString leftovers = json("[{'account':'','uid':'sugo-test-1','url':'https://dav.example.net/t.ics'}]");
+        DiskGroup queue(Settings::open(configPath()), QStringLiteral("CalendarQueue"));
+        queue.writeEntry("Pending", pending);
+        queue.writeEntry("Sent", sent);
+        queue.writeEntry("LeftoverTests", leftovers);
+        queue.sync();
+
+        m_sync = makeSync();
+        QCOMPARE(m_sync->pendingCount(), 1);
+        // The changed note shows that the queue was written again, from what was read.
+        m_sync->onNoteChanged(9007199254740993, QStringLiteral("changed"));
+        QCOMPARE(queue.readEntry("Pending", QString()), QString(pending).replace(QStringLiteral("first, note"), QStringLiteral("changed")));
+        QCOMPARE(queue.readEntry("Sent", QString()), sent);
+        QCOMPARE(queue.readEntry("LeftoverTests", QString()), leftovers);
+
+        // An empty list leaves no key behind.
+        m_sync->onSessionDeleted(record(9007199254740993), false);
+        QVERIFY(!queue.hasKey("Pending"));
+        QCOMPARE(queue.readEntry("Sent", QString()), sent);
+        SessionRecord delivered = record(8);
+        delivered.startedAtMs = 1700000002000;
+        m_sync->onSessionDeleted(delivered, false);
+        QVERIFY(!queue.hasKey("Sent"));
+        QCOMPARE(queue.readEntry("LeftoverTests", QString()), leftovers);
+    }
+
+    void storedQueueIsBoundedAndSkipsUnusableEvents()
+    {
+        m_sync->setEnabled(true);
+        m_sync->setIncludeNote(true);
+        m_sync.reset();
+
+        const auto event = [](int id) {
+            return QJsonObject{{QStringLiteral("uid"), QStringLiteral("uid-%1").arg(id)},
+                               {QStringLiteral("account"), QStringLiteral("caldav\nbob\nhttps://dav.example.net")},
+                               {QStringLiteral("id"), id}};
+        };
+        // Two events that cannot be used, then more than either list holds (100 and 50).
+        QJsonObject withoutUid = event(1000);
+        withoutUid.remove(QStringLiteral("uid"));
+        QJsonObject withoutAccount = event(1001);
+        withoutAccount.remove(QStringLiteral("account"));
+        QJsonArray stored{withoutUid, withoutAccount};
+        for (int i = 1; i <= 103; ++i) {
+            stored.append(event(i));
+        }
+        DiskGroup queue(Settings::open(configPath()), QStringLiteral("CalendarQueue"));
+        const QString json = QString::fromUtf8(QJsonDocument(stored).toJson(QJsonDocument::Compact));
+        queue.writeEntry("Pending", json);
+        queue.writeEntry("Sent", json);
+        queue.sync();
+
+        m_sync = makeSync();
+        QCOMPARE(m_sync->pendingCount(), 100);
+        m_sync->onNoteChanged(1, QStringLiteral("changed")); // writes the queue again
+        const auto uids = [&queue](const char *key) {
+            QStringList result;
+            const QJsonArray events = QJsonDocument::fromJson(queue.readEntry(key, QString()).toUtf8()).array();
+            for (const QJsonValue &value : events) {
+                result.append(value.toObject().value(QStringLiteral("uid")).toString());
+            }
+            return result;
+        };
+        // The first ones that can be used are kept, in their order.
+        QStringList expected;
+        for (int i = 1; i <= 100; ++i) {
+            expected.append(QStringLiteral("uid-%1").arg(i));
+        }
+        QCOMPARE(uids("Pending"), expected);
+        QCOMPARE(uids("Sent"), expected.first(50));
+    }
+
     void noteResendRespectsTheQueueBound()
     {
         configureCustom();

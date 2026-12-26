@@ -22,6 +22,7 @@
 
 #include "SessionRepository.h"
 
+class QJsonObject;
 class QNetworkAccessManager;
 class SecretStore;
 class QNetworkReply;
@@ -203,6 +204,10 @@ private:
         /// Every place it was put or tried, oldest first (saved before each request goes): a
         /// calendar chosen later is another place, and an answer lost may hide that it got there.
         QStringList urls;
+
+        /// As the settings file keeps it. Installed versions have saved queues: the keys never change.
+        QJsonObject toJson() const;
+        static Pending fromJson(const QJsonObject &o);
     };
     /// An event Sugo put on the server that must go: a connection test's, or a deleted session's.
     struct LeftoverTest {
