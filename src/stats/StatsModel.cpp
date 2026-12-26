@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "StatsModel.h"
 
-#include <algorithm>
-
 #include "Localization.h"
 
 #include "SessionRecorder.h"
@@ -356,8 +354,7 @@ void StatsModel::recompute()
         m_previousWorkSeconds = 0;
         const QList<SessionRecord> records = m_repository->between(previous.startMs, endMs);
         for (const SessionRecord &record : records) {
-            if (record.kind == SessionKind::Work
-                && record.startedAtMs >= previous.startMs && record.startedAtMs < endMs) {
+            if (record.kind == SessionKind::Work) {
                 m_previousWorkSeconds += record.durationSec;
             }
         }
@@ -433,14 +430,12 @@ void StatsModel::recompute()
     }
 
 
-    // Work time per day, filtered like the summary, for the year's map of days.
+    // Work time per day, for the year's map of days.
     QHash<QDate, qint64> workPerDay;
     for (const SessionRecord &record : std::as_const(m_currentRecords)) {
-        if (record.kind != SessionKind::Work
-            || record.startedAtMs < range.startMs || record.startedAtMs >= range.endMs) {
-            continue;
+        if (record.kind == SessionKind::Work) {
+            workPerDay[QDateTime::fromMSecsSinceEpoch(record.startedAtMs, m_env.timeZone).date()] += record.durationSec;
         }
-        workPerDay[QDateTime::fromMSecsSinceEpoch(record.startedAtMs, m_env.timeZone).date()] += record.durationSec;
     }
     m_daysVariant.clear();
     const QDate today = todayDate();
@@ -589,31 +584,19 @@ void StatsModel::recomputeToday()
 
 void StatsModel::rebuildNotes()
 {
-    const StatsPeriod sp = toStatsPeriod(m_period);
-    const PeriodRange range = Stats::rangeFor(sp, m_anchorDate, m_env.firstDayOfWeek, m_env.timeZone);
-
-    QList<const SessionRecord *> withNotes;
-    for (const SessionRecord &record : std::as_const(m_currentRecords)) {
-        if (record.kind == SessionKind::Work && record.startedAtMs >= range.startMs
-            && record.startedAtMs < range.endMs && !record.note.trimmed().isEmpty()) {
-            withNotes.append(&record);
-        }
-    }
-    std::sort(withNotes.begin(), withNotes.end(), [](const SessionRecord *a, const SessionRecord *b) {
-        return a->startedAtMs != b->startedAtMs ? a->startedAtMs > b->startedAtMs : a->id > b->id;
-    });
-
     QVariantList notes;
-    for (const SessionRecord *record : std::as_const(withNotes)) {
-        if (notes.size() >= kMaxNotes) {
-            break;
+    // The records are the shown period's, oldest first.
+    for (auto record = m_currentRecords.crbegin(); record != m_currentRecords.crend() && notes.size() < kMaxNotes; ++record) {
+        const QString note = record->note.trimmed();
+        if (record->kind != SessionKind::Work || note.isEmpty()) {
+            continue;
         }
         QString label;
         QString when;
         describeStart(record->startedAtMs, &label, &when);
         QVariantMap map;
         map[QStringLiteral("sessionId")] = record->id;
-        map[QStringLiteral("note")] = record->note.trimmed();
+        map[QStringLiteral("note")] = note;
         map[QStringLiteral("time")] = QDateTime::fromMSecsSinceEpoch(record->startedAtMs, m_env.timeZone);
         map[QStringLiteral("label")] = label;
         map[QStringLiteral("when")] = when;
@@ -646,21 +629,9 @@ void StatsModel::describeStart(qint64 startedAtMs, QString *label, QString *when
 
 void StatsModel::rebuildSessions()
 {
-    const StatsPeriod sp = toStatsPeriod(m_period);
-    const PeriodRange range = Stats::rangeFor(sp, m_anchorDate, m_env.firstDayOfWeek, m_env.timeZone);
-
-    QList<const SessionRecord *> shown;
-    for (const SessionRecord &record : std::as_const(m_currentRecords)) {
-        if (record.startedAtMs >= range.startMs && record.startedAtMs < range.endMs) {
-            shown.append(&record);
-        }
-    }
-    std::sort(shown.begin(), shown.end(), [](const SessionRecord *a, const SessionRecord *b) {
-        return a->startedAtMs != b->startedAtMs ? a->startedAtMs > b->startedAtMs : a->id > b->id;
-    });
-
     QVariantList sessions;
-    for (const SessionRecord *record : std::as_const(shown)) {
+    // The records are the shown period's, oldest first.
+    for (auto record = m_currentRecords.crbegin(); record != m_currentRecords.crend(); ++record) {
         QString label;
         QString when;
         describeStart(record->startedAtMs, &label, &when);

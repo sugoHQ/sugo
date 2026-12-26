@@ -50,8 +50,8 @@ public:
     /// Recent unique non-empty task notes (trimmed), most recently used first.
     QStringList recentNotes(int limit = 5) const;
 
-    /// Sessions that started in [fromMs, toMs), oldest first. On a read error the list is empty
-    /// (or cut short) and `ok` (if given) is false.
+    /// Sessions that started in [fromMs, toMs), oldest first (by id when they started together).
+    /// On a read error the list is empty (or cut short) and `ok` (if given) is false.
     QList<SessionRecord> between(qint64 fromMs, qint64 toMs, bool *ok = nullptr) const;
 
     /// Started timestamps (Unix ms) of completed work sessions with an id greater than `afterId`,
