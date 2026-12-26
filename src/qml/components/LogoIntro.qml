@@ -12,7 +12,7 @@ import stream.sugo.app
 Item {
     id: logo
 
-    property real size: Theme.logoHero
+    required property real size
     /// When the text around the logo should start coming in, from `play()`.
     readonly property int textDelay: Theme.durationShort + Theme.durationLong * 3 + Theme.durationStagger
 
