@@ -238,39 +238,10 @@ jobs:
           # always in the order of their versions: a re-run keeps its version, and the group keeps
           # one pending run, not a queue. A feed already announcing a newer nightly stays as it is;
           # this build keeps its own pre-release above.
-          # compare A B prints 1, 0 or -1 as UpdateChecker::compareVersions orders them: the
-          # numbers, then a release above its pre-releases, then each pre-release identifier
-          # (numerically when both are numbers), then more identifiers above fewer.
-          compare() {
-            local a=${1%%+*} b=${2%%+*} ap= bp= i n p q
-            [[ $a == *-* ]] && ap=${a#*-}
-            [[ $b == *-* ]] && bp=${b#*-}
-            local -a x y
-            IFS=. read -ra x <<< "${a%%-*}"
-            IFS=. read -ra y <<< "${b%%-*}"
-            n=$(( ${#x[@]} > ${#y[@]} ? ${#x[@]} : ${#y[@]} ))
-            for ((i = 0; i < n; i++)); do
-              p=$((10#${x[i]:-0})) q=$((10#${y[i]:-0}))
-              if ((p != q)); then ((p > q)) && echo 1 || echo -1; return; fi
-            done
-            if [ -z "$ap" ] || [ -z "$bp" ]; then
-              if [ "$ap" = "$bp" ]; then echo 0; elif [ -z "$ap" ]; then echo 1; else echo -1; fi
-              return
-            fi
-            IFS=. read -ra x <<< "$ap"
-            IFS=. read -ra y <<< "$bp"
-            n=$(( ${#x[@]} < ${#y[@]} ? ${#x[@]} : ${#y[@]} ))
-            for ((i = 0; i < n; i++)); do
-              p=${x[i]} q=${y[i]}
-              if [[ $p =~ ^[0-9]+$ && $q =~ ^[0-9]+$ ]]; then
-                p=$((10#$p)) q=$((10#$q))
-                if ((p != q)); then ((p > q)) && echo 1 || echo -1; return; fi
-              elif [ "$p" != "$q" ]; then
-                [[ $p > $q ]] && echo 1 || echo -1; return
-              fi
-            done
-            if ((${#x[@]} != ${#y[@]})); then ((${#x[@]} > ${#y[@]})) && echo 1 || echo -1; else echo 0; fi
-          }
+          # newer A B: whether A is above B; for the versions written here (X.Y.Z-nightly.DATE.N) the
+          # order of dpkg is that of UpdateChecker::compareVersions: its "~" sorts before the release,
+          # as "-nightly" does (the backslash keeps bash from expanding it to the home directory).
+          newer() { dpkg --compare-versions "${1/-/\~}" gt "${2/-/\~}"; }
           feed_dir=$RUNNER_TEMP/current-feed
           current=
           if gh release download nightly --repo "$REPO" --pattern nightly.json --dir "$feed_dir" 2> "$RUNNER_TEMP/feed-error"; then
@@ -279,7 +250,7 @@ jobs:
             echo "::error::Cannot read the current nightly feed: $(cat "$RUNNER_TEMP/feed-error")"
             exit 1
           fi
-          if [[ $current =~ ^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$ ]] && [ "$(compare "$current" "$VERSION")" = 1 ]; then
+          if [[ $current =~ ^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$ ]] && newer "$current" "$VERSION"; then
             echo "::notice::The feed already announces $current, newer than $VERSION: the feed and the tag nightly stay as they are."
             exit 0
           fi
