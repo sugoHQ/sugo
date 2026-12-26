@@ -2002,6 +2002,11 @@ QQC2.Page {
                                 if (!page.commitCalendarFields()) {
                                     return;
                                 }
+                                // CalendarSync runs one request at a time and would ignore this one: the
+                                // test keeps its result. (Not greyed out for it: see calAction.)
+                                if (page.calAction === "test") {
+                                    return;
+                                }
                                 page.calAction = "refresh";
                                 CalendarSync.refreshCalendars();
                                 // Nothing was started (e.g. not signed in yet): a later request's

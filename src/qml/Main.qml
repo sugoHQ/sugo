@@ -549,6 +549,35 @@ QQC2.ApplicationWindow {
                     fail(67, "The calendar address field leaves a gap before Log in");
                     return;
                 }
+                // Find calendars clicked while a connection test runs leaves the test its result (the
+                // check mark), and neither button changes. Disconnecting drops the test before its
+                // request is made. Not on macOS: the password would go to the user's keychain.
+                if (!DesktopStyle.macos) {
+                    page.category = "calendar";
+                    CalendarSync.enabled = true;
+                    CalendarSync.provider = "caldav";
+                    CalendarSync.username = "smoke";
+                    CalendarSync.setPassword("smoke-password");
+                    CalendarSync.calendarUrl = "http://127.0.0.1:9/calendar";
+                    const testButton = findItem(page, item => item.text === i18n("Test connection") && item.visible);
+                    const findButton = findItem(page, item => item.text === i18n("Find calendars") && item.visible);
+                    if (testButton && findButton) {
+                        testButton.clicked();
+                        findButton.clicked();
+                    }
+                    const testing = page.calWorking;
+                    const action = page.calAction;
+                    const findEnabled = !!findButton && findButton.enabled;
+                    CalendarSync.disconnect();
+                    CalendarSync.provider = "nextcloud";
+                    page.category = "general";
+                    if (!testing || action !== "test" || !findEnabled) {
+                        fail(72, "Find calendars clicked during a connection test took its result: test button="
+                             + !!testButton + " testing=" + testing + " action=\"" + action + "\" find enabled="
+                             + findEnabled);
+                        return;
+                    }
+                }
             }
             // Disconnecting the calendar asks first.
             page.requestDisconnect();
