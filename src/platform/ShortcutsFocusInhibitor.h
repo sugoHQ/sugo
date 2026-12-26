@@ -6,8 +6,6 @@
 #include <QString>
 #include <QStringList>
 
-#include <functional>
-
 #include "NotificationInhibitor.h"
 
 /**
@@ -98,8 +96,6 @@ Q_SIGNALS:
     void shortcutListChanged();
 
 private:
-    using Done = std::function<void(bool ok, bool timedOut, const QByteArray &output, const QString &error)>;
-    void runProgram(const QStringList &arguments, int timeoutMs, Done done);
     void sync();
     void pauseThenSync();
     void finishListing(const QStringList &list, const QHash<QString, QString> &identifiers);
