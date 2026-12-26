@@ -950,9 +950,7 @@ QQC2.ApplicationWindow {
                 }
                 typedNoteChecked = true;
                 taskNoteField.text = "  Typed before quitting  ";
-                if (typeof root.keepTypedTaskNote === "function") {
-                    root.keepTypedTaskNote();
-                }
+                root.keepTypedTaskNote();
                 const kept = DataManager.recentTaskNotes(1);
                 if (kept.length === 0 || kept[0] !== "Typed before quitting") {
                     return fail(71, "A note typed but not saved is lost on quitting: latest note \"" + (kept[0] ?? "") + "\"");
