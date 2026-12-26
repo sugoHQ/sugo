@@ -258,6 +258,56 @@ private Q_SLOTS:
         QCOMPARE(engine->phase(), TimerEngine::Phase::ShortBreak);
     }
 
+    void theEndOfWorkNamesWhatComesNext_data()
+    {
+        QTest::addColumn<int>("cyclesBeforeLong");
+        QTest::addColumn<int>("shortBreakSeconds");
+        QTest::addColumn<bool>("autoStart");
+        QTest::addColumn<TimerEngine::Phase>("next");
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QStringList>("labels");
+
+        const QString more = QStringLiteral("5 More Minutes");
+        QTest::newRow("long break, waiting") << 1 << 300 << false << TimerEngine::Phase::LongBreak
+            << QStringLiteral("Time for a long break: 15 minutes.")
+            << QStringList{QStringLiteral("Start Long Break"), QStringLiteral("Skip Break"), more};
+        QTest::newRow("long break, started") << 1 << 300 << true << TimerEngine::Phase::LongBreak
+            << QStringLiteral("Long break started: 15 minutes.")
+            << QStringList{QStringLiteral("Pause Break"), QStringLiteral("Skip Break"), more};
+        QTest::newRow("no break, waiting") << 4 << 0 << false << TimerEngine::Phase::Work
+            << QStringLiteral("Time to start the next work session.")
+            << QStringList{QStringLiteral("Start Work"), QStringLiteral("Skip"), more};
+        QTest::newRow("no break, started") << 4 << 0 << true << TimerEngine::Phase::Work
+            << QStringLiteral("The next work session has started.")
+            << QStringList{QStringLiteral("Pause Work"), QStringLiteral("Skip"), more};
+    }
+
+    void theEndOfWorkNamesWhatComesNext()
+    {
+        QFETCH(int, cyclesBeforeLong);
+        QFETCH(int, shortBreakSeconds);
+        QFETCH(bool, autoStart);
+        QFETCH(TimerEngine::Phase, next);
+        QFETCH(QString, text);
+        QFETCH(QStringList, labels);
+
+        engine->setCyclesBeforeLong(cyclesBeforeLong);
+        engine->setShortBreakSeconds(shortBreakSeconds);
+        engine->setAutoStartMode(autoStart ? TimerEngine::AutoStartMode::All : TimerEngine::AutoStartMode::Manual);
+        endWork();
+        QCOMPARE(engine->phase(), next);
+        QCOMPARE(notifications->shown.size(), 1);
+        QCOMPARE(notifications->last().title, QStringLiteral("Work session finished"));
+        QCOMPARE(notifications->last().text, text);
+        QCOMPARE(notifications->actionLabels(), labels);
+
+        // The first action starts the phase that waits, or pauses the one that started.
+        QVERIFY(notifications->invoke(labels.first()));
+        QCOMPARE(engine->phase(), next);
+        QCOMPARE(engine->isRunning(), !autoStart);
+        QCOMPARE(engine->isPaused(), autoStart);
+    }
+
     void anAutoStartedWorkPhaseIsAnnouncedBeforeItSilences()
     {
         // The real order: SilenceController is wired before the notifier (src/main.cpp).

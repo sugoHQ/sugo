@@ -20,6 +20,38 @@ QString durationText(int seconds)
     }
     return i18np("%1 minute", "%1 minutes", (seconds + 30) / 60);
 }
+
+/// What the notification says when `finished` ends and `next` waits, or has started by itself.
+QString endText(const TimerPreset &preset, TimerEngine::Phase finished, TimerEngine::Phase next, bool autoStarted)
+{
+    if (finished != TimerEngine::Phase::Work) {
+        return autoStarted ? i18n("Work session started.") : i18n("Time to get back to work.");
+    }
+    switch (next) {
+    case TimerEngine::Phase::LongBreak:
+        return autoStarted ? i18n("Long break started: %1.", durationText(preset.longBreakSeconds))
+                           : i18n("Time for a long break: %1.", durationText(preset.longBreakSeconds));
+    case TimerEngine::Phase::ShortBreak:
+        return autoStarted ? i18n("Short break started: %1.", durationText(preset.shortBreakSeconds))
+                           : i18n("Time for a short break: %1.", durationText(preset.shortBreakSeconds));
+    case TimerEngine::Phase::Work:
+        break; // No break configured.
+    }
+    return autoStarted ? i18n("The next work session has started.") : i18n("Time to start the next work session.");
+}
+
+QString startLabel(TimerEngine::Phase next)
+{
+    switch (next) {
+    case TimerEngine::Phase::LongBreak:
+        return i18n("Start Long Break");
+    case TimerEngine::Phase::ShortBreak:
+        return i18n("Start Short Break");
+    case TimerEngine::Phase::Work:
+        break;
+    }
+    return i18n("Start Work");
+}
 } // namespace
 
 PhaseNotifier::PhaseNotifier(TimerEngine *engine, PresetModel *presets, NotificationInhibitor *inhibitor, Notifier *notifier,
@@ -80,28 +112,10 @@ void PhaseNotifier::onPhaseFinished(TimerEngine::Phase finished, TimerEngine::Ph
             return;
         }
 
-        QString title;
-        QString text;
-        if (finished == TimerEngine::Phase::Work) {
-            title = i18n("Work session finished");
-            if (next == TimerEngine::Phase::LongBreak) {
-                text = autoStarted ? i18n("Long break started: %1.", durationText(preset.longBreakSeconds))
-                                   : i18n("Time for a long break: %1.", durationText(preset.longBreakSeconds));
-            } else if (next == TimerEngine::Phase::ShortBreak) {
-                text = autoStarted ? i18n("Short break started: %1.", durationText(preset.shortBreakSeconds))
-                                   : i18n("Time for a short break: %1.", durationText(preset.shortBreakSeconds));
-            } else {
-                // No break configured.
-                text = autoStarted ? i18n("The next work session has started.") : i18n("Time to start the next work session.");
-            }
-        } else {
-            title = i18n("Break is over");
-            text = autoStarted ? i18n("Work session started.") : i18n("Time to get back to work.");
-        }
-
+        const bool toWork = next == TimerEngine::Phase::Work;
         Notifier::Notification notification;
-        notification.title = title;
-        notification.text = text;
+        notification.title = finished == TimerEngine::Phase::Work ? i18n("Work session finished") : i18n("Break is over");
+        notification.text = endText(preset, finished, next, autoStarted);
         notification.iconName = QStringLiteral("stream.sugo.app");
 
         // A session still waiting to be stored has an id below -1: its note waits with it.
@@ -130,47 +144,25 @@ void PhaseNotifier::onPhaseFinished(TimerEngine::Phase finished, TimerEngine::Ph
             return m_phaseSerial == serial && m_engine->phase() == next
                 && (autoStarted ? m_engine->isActive() : m_engine->isIdle());
         };
-        const QString skipLabel = (next == TimerEngine::Phase::Work) ? i18n("Skip") : i18n("Skip Break");
+        const auto addAction = [&notification, unchanged](const QString &label, const std::function<void()> &act) {
+            notification.actions.append({label, [unchanged, act](const QString &) {
+                                             if (unchanged()) {
+                                                 act();
+                                             }
+                                         }});
+        };
 
         if (autoStarted) {
-            notification.actions.append({next == TimerEngine::Phase::Work ? i18n("Pause Work") : i18n("Pause Break"),
-                                         [this, unchanged](const QString &) {
-                                             if (unchanged() && m_engine->isRunning()) {
-                                                 m_engine->pause();
-                                             }
-                                         }});
+            addAction(toWork ? i18n("Pause Work") : i18n("Pause Break"), [this]() { m_engine->pause(); });
         } else {
-            QString startLabel;
-            switch (next) {
-            case TimerEngine::Phase::LongBreak:
-                startLabel = i18n("Start Long Break");
-                break;
-            case TimerEngine::Phase::ShortBreak:
-                startLabel = i18n("Start Short Break");
-                break;
-            case TimerEngine::Phase::Work:
-                startLabel = i18n("Start Work");
-                break;
-            }
-            notification.actions.append({startLabel, [this, unchanged](const QString &) {
-                                             if (unchanged()) {
-                                                 m_engine->start();
-                                             }
-                                         }});
+            addAction(startLabel(next), [this]() { m_engine->start(); });
         }
-        notification.actions.append({skipLabel, [this, unchanged](const QString &) {
-                                         if (unchanged()) {
-                                             m_engine->skip();
-                                         }
-                                     }});
+        addAction(toWork ? i18n("Skip") : i18n("Skip Break"), [this]() { m_engine->skip(); });
         // The phase that ended goes on for five more minutes (while TimerEngine still allows it).
         if (m_engine->isContinuable()) {
-            notification.actions.append({i18n("5 More Minutes"), [this, unchanged](const QString &) {
-                                             if (unchanged()) {
-                                                 m_engine->continueFinished(TimerEngine::kExtendSeconds,
-                                                                            TimerEngine::ExtendSource::Notification);
-                                             }
-                                         }});
+            addAction(i18n("5 More Minutes"), [this]() {
+                m_engine->continueFinished(TimerEngine::kExtendSeconds, TimerEngine::ExtendSource::Notification);
+            });
         }
 
         notification.defaultActionLabel = i18n("View");
