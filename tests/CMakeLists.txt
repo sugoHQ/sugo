@@ -60,6 +60,14 @@ sugo_add_test(tst_desktopstyle Qt6::Core Qt6::Gui Qt6::Qml)
 set_tests_properties(tst_desktopstyle PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 sugo_add_test(tst_themeicons Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
 set_tests_properties(tst_themeicons PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+# The timer icons it repaints, embedded in the program and not in sugo_core.
+qt6_add_resources(tst_themeicons "testpreseticons"
+    PREFIX "/icons"
+    BASE "${PROJECT_SOURCE_DIR}/data/icons/presets"
+    FILES
+        "${PROJECT_SOURCE_DIR}/data/icons/presets/sugo-focus.svg"
+        "${PROJECT_SOURCE_DIR}/data/icons/presets/sugo-tomato.svg"
+)
 
 sugo_add_test(tst_localization Qt6::Core Qt6::Qml)
 sugo_add_test(tst_unixsignals Qt6::Core)
