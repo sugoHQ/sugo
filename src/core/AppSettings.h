@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QString>
 #include <QStringList>
+#include <QVariant>
 #include <QtQml/qqmlregistration.h>
 
 #include <functional>
@@ -356,9 +357,12 @@ private:
         static constexpr QLatin1String focusOffShortcut{"Sugo Focus Off"};
     };
 
-    void store(const char *key, bool value);
-    void storeInt(const char *key, int value);
-    void storeString(const char *key, const QString &value);
+    /// Writes a value to the settings file at once.
+    void store(const char *key, const QVariant &value);
+    /// What every setter does: when the (already valid) value differs from the member's, takes it,
+    /// stores it under the key and then emits `changed`. False, with nothing done, when it is the same.
+    template<typename T>
+    bool change(T &member, const T &value, const char *key, void (AppSettings::*changed)());
 #ifdef Q_OS_LINUX
     /// Follows the StatusNotifierWatcher on the session bus (the tray host).
     void watchTray();

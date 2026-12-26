@@ -308,22 +308,22 @@ AppSettings::AppSettings(Settings::Ptr config, std::unique_ptr<Autostart> autost
 
 AppSettings::~AppSettings() = default;
 
-void AppSettings::store(const char *key, bool value)
+void AppSettings::store(const char *key, const QVariant &value)
 {
     m_config->setValue(QLatin1String(key), value);
     Settings::sync(*m_config);
 }
 
-void AppSettings::storeInt(const char *key, int value)
+template<typename T>
+bool AppSettings::change(T &member, const T &value, const char *key, void (AppSettings::*changed)())
 {
-    m_config->setValue(QLatin1String(key), value);
-    Settings::sync(*m_config);
-}
-
-void AppSettings::storeString(const char *key, const QString &value)
-{
-    m_config->setValue(QLatin1String(key), value);
-    Settings::sync(*m_config);
+    if (member == value) {
+        return false;
+    }
+    member = value;
+    store(key, value);
+    Q_EMIT (this->*changed)();
+    return true;
 }
 
 #ifdef Q_OS_LINUX
@@ -361,55 +361,32 @@ bool AppSettings::autostartSupported() const
 
 void AppSettings::setShowTrayIcon(bool show)
 {
-    if (m_showTrayIcon == show) {
-        return;
+    if (change(m_showTrayIcon, show, kShowTrayIcon, &AppSettings::showTrayIconChanged)) {
+        Q_EMIT keepRunningInTrayChanged();
+        Q_EMIT startHiddenChanged();
     }
-    m_showTrayIcon = show;
-    store(kShowTrayIcon, show);
-    Q_EMIT showTrayIconChanged();
-    Q_EMIT keepRunningInTrayChanged();
-    Q_EMIT startHiddenChanged();
 }
 
 void AppSettings::setShowDockBadge(bool show)
 {
-    if (m_showDockBadge == show) {
-        return;
-    }
-    m_showDockBadge = show;
-    store(kShowDockBadge, show);
-    Q_EMIT showDockBadgeChanged();
+    change(m_showDockBadge, show, kShowDockBadge, &AppSettings::showDockBadgeChanged);
 }
 
 void AppSettings::setHideDockIcon(bool hide)
 {
-    if (m_hideDockIcon == hide) {
-        return;
-    }
-    m_hideDockIcon = hide;
-    store(kHideDockIcon, hide);
-    Q_EMIT hideDockIconChanged();
+    change(m_hideDockIcon, hide, kHideDockIcon, &AppSettings::hideDockIconChanged);
 }
 
 void AppSettings::setCloseToTray(bool close)
 {
-    if (m_closeToTray == close) {
-        return;
+    if (change(m_closeToTray, close, kCloseToTray, &AppSettings::closeToTrayChanged)) {
+        Q_EMIT keepRunningInTrayChanged();
     }
-    m_closeToTray = close;
-    store(kCloseToTray, close);
-    Q_EMIT closeToTrayChanged();
-    Q_EMIT keepRunningInTrayChanged();
 }
 
 void AppSettings::setAllowExternalControl(bool allow)
 {
-    if (m_allowExternalControl == allow) {
-        return;
-    }
-    m_allowExternalControl = allow;
-    store(kAllowExternalControl, allow);
-    Q_EMIT allowExternalControlChanged();
+    change(m_allowExternalControl, allow, kAllowExternalControl, &AppSettings::allowExternalControlChanged);
 }
 
 bool AppSettings::startAtLogin() const
@@ -447,137 +424,69 @@ void AppSettings::setStartAtLogin(bool enabled)
 
 void AppSettings::setStartMinimized(bool minimized)
 {
-    if (m_startMinimized == minimized) {
-        return;
+    if (change(m_startMinimized, minimized, kStartMinimized, &AppSettings::startMinimizedChanged)) {
+        Q_EMIT startHiddenChanged();
     }
-    m_startMinimized = minimized;
-    store(kStartMinimized, minimized);
-    Q_EMIT startMinimizedChanged();
-    Q_EMIT startHiddenChanged();
 }
 
 void AppSettings::setTrayBadgeStyle(int style)
 {
-    style = std::clamp(style, 0, 2);
-    if (m_trayBadgeStyle == style) {
-        return;
-    }
-    m_trayBadgeStyle = style;
-    storeInt(kTrayBadgeStyle, style);
-    Q_EMIT trayBadgeStyleChanged();
+    change(m_trayBadgeStyle, std::clamp(style, 0, 2), kTrayBadgeStyle, &AppSettings::trayBadgeStyleChanged);
 }
 
 void AppSettings::setSoundTheme(const QString &theme)
 {
-    if (m_soundTheme == theme) {
-        return;
-    }
-    m_soundTheme = theme;
-    storeString(kSoundTheme, theme);
-    Q_EMIT soundThemeChanged();
+    change(m_soundTheme, theme, kSoundTheme, &AppSettings::soundThemeChanged);
 }
 
 void AppSettings::setSoundVolume(int volume)
 {
-    volume = std::clamp(volume, 0, 100);
-    if (m_soundVolume == volume) {
-        return;
-    }
-    m_soundVolume = volume;
-    storeInt(kSoundVolume, volume);
-    Q_EMIT soundVolumeChanged();
+    change(m_soundVolume, std::clamp(volume, 0, 100), kSoundVolume, &AppSettings::soundVolumeChanged);
 }
 
 void AppSettings::setPreAlarmEnabled(bool enabled)
 {
-    if (m_preAlarmEnabled == enabled) {
-        return;
-    }
-    m_preAlarmEnabled = enabled;
-    store(kPreAlarmEnabled, enabled);
-    Q_EMIT preAlarmEnabledChanged();
+    change(m_preAlarmEnabled, enabled, kPreAlarmEnabled, &AppSettings::preAlarmEnabledChanged);
 }
 
 void AppSettings::setPreAlarmSound(const QString &sound)
 {
-    if (m_preAlarmSound == sound) {
-        return;
-    }
-    m_preAlarmSound = sound;
-    storeString(kPreAlarmSound, sound);
-    Q_EMIT preAlarmSoundChanged();
+    change(m_preAlarmSound, sound, kPreAlarmSound, &AppSettings::preAlarmSoundChanged);
 }
 
 void AppSettings::setFocusSoundMode(int mode)
 {
-    mode = std::clamp(mode, 0, FocusSoundController::LastMode);
-    if (m_focusSoundMode == mode) {
-        return;
-    }
-    m_focusSoundMode = mode;
-    storeInt(kFocusSoundMode, mode);
-    Q_EMIT focusSoundModeChanged();
+    change(m_focusSoundMode, std::clamp(mode, 0, FocusSoundController::LastMode), kFocusSoundMode, &AppSettings::focusSoundModeChanged);
 }
 
 void AppSettings::setFocusSoundVolume(int volume)
 {
-    volume = std::clamp(volume, 0, 100);
-    if (m_focusSoundVolume == volume) {
-        return;
-    }
-    m_focusSoundVolume = volume;
-    storeInt(kFocusSoundVolume, volume);
-    Q_EMIT focusSoundVolumeChanged();
+    change(m_focusSoundVolume, std::clamp(volume, 0, 100), kFocusSoundVolume, &AppSettings::focusSoundVolumeChanged);
 }
 
 void AppSettings::setKeepScreenAwake(bool awake)
 {
-    if (m_keepScreenAwake == awake) {
-        return;
-    }
-    m_keepScreenAwake = awake;
-    store(kKeepScreenAwake, awake);
-    Q_EMIT keepScreenAwakeChanged();
+    change(m_keepScreenAwake, awake, kKeepScreenAwake, &AppSettings::keepScreenAwakeChanged);
 }
 
 void AppSettings::setAutoPauseOnScreenLock(bool pause)
 {
-    if (m_autoPauseOnScreenLock == pause) {
-        return;
-    }
-    m_autoPauseOnScreenLock = pause;
-    store(kAutoPauseOnScreenLock, pause);
-    Q_EMIT autoPauseOnScreenLockChanged();
+    change(m_autoPauseOnScreenLock, pause, kAutoPauseOnScreenLock, &AppSettings::autoPauseOnScreenLockChanged);
 }
 
 void AppSettings::setProtectWeekendStreak(bool protect)
 {
-    if (m_protectWeekendStreak == protect) {
-        return;
-    }
-    m_protectWeekendStreak = protect;
-    store(kProtectWeekendStreak, protect);
-    Q_EMIT protectWeekendStreakChanged();
+    change(m_protectWeekendStreak, protect, kProtectWeekendStreak, &AppSettings::protectWeekendStreakChanged);
 }
 
 void AppSettings::setFirstRunCompleted(bool completed)
 {
-    if (m_firstRunCompleted == completed) {
-        return;
-    }
-    m_firstRunCompleted = completed;
-    store(kFirstRunCompleted, completed);
-    Q_EMIT firstRunCompletedChanged();
+    change(m_firstRunCompleted, completed, kFirstRunCompleted, &AppSettings::firstRunCompletedChanged);
 }
 
 void AppSettings::setPromptTaskNote(bool prompt)
 {
-    if (m_promptTaskNote == prompt) {
-        return;
-    }
-    m_promptTaskNote = prompt;
-    store(kPromptTaskNote, prompt);
-    Q_EMIT promptTaskNoteChanged();
+    change(m_promptTaskNote, prompt, kPromptTaskNote, &AppSettings::promptTaskNoteChanged);
 }
 
 void AppSettings::setColorScheme(const QString &scheme)
@@ -587,20 +496,14 @@ void AppSettings::setColorScheme(const QString &scheme)
         return;
     }
     m_colorScheme = valid;
-    storeString(kColorScheme, valid);
+    store(kColorScheme, valid);
     applyColorScheme();
     Q_EMIT colorSchemeChanged();
 }
 
 void AppSettings::setAccentColor(const QString &id)
 {
-    const QString valid = validAccentColor(id);
-    if (m_accentColor == valid) {
-        return;
-    }
-    m_accentColor = valid;
-    storeString(kAccentColor, valid);
-    Q_EMIT accentColorChanged();
+    change(m_accentColor, validAccentColor(id), kAccentColor, &AppSettings::accentColorChanged);
 }
 
 QStringList AppSettings::accentColors()
@@ -629,64 +532,32 @@ QString AppSettings::accentColorName(const QString &id)
 void AppSettings::setUpdateChannel(const QString &channel)
 {
     const QString valid = channel == QLatin1String("nightly") ? channel : QStringLiteral("stable");
-    if (m_updateChannel == valid) {
-        return;
-    }
-    m_updateChannel = valid;
-    storeString(kUpdateChannel, valid);
-    Q_EMIT updateChannelChanged();
+    change(m_updateChannel, valid, kUpdateChannel, &AppSettings::updateChannelChanged);
 }
 
 void AppSettings::setAutoCheckUpdates(bool enabled)
 {
-    if (m_autoCheckUpdates == enabled) {
-        return;
-    }
-    m_autoCheckUpdates = enabled;
-    store(kAutoCheckUpdates, enabled);
-    Q_EMIT autoCheckUpdatesChanged();
+    change(m_autoCheckUpdates, enabled, kAutoCheckUpdates, &AppSettings::autoCheckUpdatesChanged);
 }
 
 void AppSettings::setShareUsageStats(bool enabled)
 {
-    if (m_shareUsageStats == enabled) {
-        return;
-    }
-    m_shareUsageStats = enabled;
-    store(kShareUsageStats, enabled);
-    Q_EMIT shareUsageStatsChanged();
+    change(m_shareUsageStats, enabled, kShareUsageStats, &AppSettings::shareUsageStatsChanged);
 }
 
 void AppSettings::setVerboseLogging(bool verbose)
 {
-    if (m_verboseLogging == verbose) {
-        return;
-    }
-    m_verboseLogging = verbose;
-    store(kVerboseLogging, verbose);
-    Q_EMIT verboseLoggingChanged();
+    change(m_verboseLogging, verbose, kVerboseLogging, &AppSettings::verboseLoggingChanged);
 }
 
 void AppSettings::setFocusOnShortcut(const QString &name)
 {
-    const QString trimmed = name.trimmed();
-    if (m_focusOnShortcut == trimmed) {
-        return;
-    }
-    m_focusOnShortcut = trimmed;
-    storeString(kFocusOnShortcut, trimmed);
-    Q_EMIT focusOnShortcutChanged();
+    change(m_focusOnShortcut, name.trimmed(), kFocusOnShortcut, &AppSettings::focusOnShortcutChanged);
 }
 
 void AppSettings::setFocusOffShortcut(const QString &name)
 {
-    const QString trimmed = name.trimmed();
-    if (m_focusOffShortcut == trimmed) {
-        return;
-    }
-    m_focusOffShortcut = trimmed;
-    storeString(kFocusOffShortcut, trimmed);
-    Q_EMIT focusOffShortcutChanged();
+    change(m_focusOffShortcut, name.trimmed(), kFocusOffShortcut, &AppSettings::focusOffShortcutChanged);
 }
 
 bool AppSettings::focusShortcutsSupported() const
