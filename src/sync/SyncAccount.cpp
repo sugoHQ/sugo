@@ -1247,9 +1247,9 @@ void SyncAccount::sendRecovery()
             m_recoveryTimer.start(std::clamp(wait, 1, kMaxWaitSeconds) * m_unitMs);
             return;
         }
-        m_pendingRecovery.reset();
-        m_regenerating = false;
         if (!reply.ok()) {
+            m_pendingRecovery.reset();
+            m_regenerating = false;
             dropPendingRecovery();
             if (!stillIn(Phase::Ready)) {
                 return;
@@ -1262,11 +1262,17 @@ void SyncAccount::sendRecovery()
             refreshRecoveryStatus();
             return;
         }
+        // Pending until it is saved and shown: during the keyring's prompt the user's sign-out waits
+        // for it (newRecoveryCodeUnsettled()).
         const QString text = SyncCrypto::formatRecoveryCode(pending->code);
         const bool saved = m_secrets->update([&](SyncSecrets::Values &v) {
             v.recoveryCode = std::move(pending->code);
             v.pendingRecoveryCode = SecretBytes();
         });
+        if (pending == m_pendingRecovery) {
+            m_pendingRecovery.reset();
+            m_regenerating = false;
+        }
         if (!saved && stillIn(Phase::Ready)) {
             Q_EMIT keyringWriteFailed();
         }

@@ -204,7 +204,8 @@ public Q_SLOTS:
     void regenerateRecoveryCode();
     /**
      * A new recovery code has no certain answer yet, and the server may already hold its copy: a
-     * try is on its way, or one got no answer or a server error. Signing out now would drop the
+     * try is on its way, one got no answer or a server error, or the server took it and the keyring
+     * is still saving the code, which nobody has seen yet. Signing out now would drop the
      * only code that opens that copy. False while only rate limits came back: the server kept the
      * old copy.
      */

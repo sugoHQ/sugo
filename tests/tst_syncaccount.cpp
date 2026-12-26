@@ -1622,6 +1622,28 @@ private Q_SLOTS:
         verifyNothingIsLeft(c);
     }
 
+    void acceptedCodeIsNotLostToASignOutDuringTheKeyringPrompt()
+    {
+        Client c(*server);
+        signIn(c, SyncAccount::Phase::Ready);
+        QTRY_VERIFY(c.account->recoveryCodeShowable());
+        QSignalSpy created(c.account.get(), &SyncAccount::recoveryCodeCreated);
+        QSignalSpy keyringFailed(c.account.get(), &SyncAccount::keyringWriteFailed);
+        bool unsettled = false;
+        c.account->regenerateRecoveryCode();
+        c.store.duringPrompt = [&]() { // the server holds the new copy, and nobody has seen its code
+            unsettled = c.account->newRecoveryCodeUnsettled();
+            c.account->signOutLocally(); // disconnected on the site: nothing can hold this one back
+        };
+        QVERIFY(created.wait(5000));
+        QVERIFY(unsettled); // the user's own sign-out waits for the code
+        const auto code = SyncCrypto::parseRecoveryCode(created.first().first().toString());
+        QVERIFY(code);
+        QVERIFY(SyncCrypto::openWithRecovery(server->accounts.value(kUser).recovery, *code));
+        QCOMPARE(keyringFailed.size(), 0);
+        verifyNothingIsLeft(c);
+    }
+
     void signOutDuringTheKeyringPromptOfANewKey_data() { signOutDuringTheKeyringPromptOfTheRegeneration_data(); }
     void signOutDuringTheKeyringPromptOfANewKey()
     {
