@@ -11,7 +11,8 @@
  * list.txt for `list` (with `--show-identifiers`, each name followed by its identifierOf(),
  * unless `no-identifiers` exists: then it fails as an older tool would), and for `run` waits
  * `delay` seconds, never answers if `hang` exists or while `hang-runs` counts down (one run
- * each), and fails if `fail-<name>` exists. Like the real tool, `run` takes an argument that
+ * each), and fails if `fail-<name>` exists. `list-commands`, shell commands, runs in place of
+ * `list`. Like the real tool, `run` takes an argument that
  * starts with "-" for an option and fails with exit code 64. Nothing real is ever run.
  */
 class FakeShortcuts
@@ -28,6 +29,7 @@ for arg in "$@"; do line="$line$arg|"; done
 echo "$line" >> "$dir/calls.log"
 case "$1" in
 list)
+    [ -f "$dir/list-commands" ] && . "$dir/list-commands"
     [ -f "$dir/fail-list" ] && { echo "list failed" >&2; exit 1; }
     if [ "$2" = "--show-identifiers" ]; then
         [ -f "$dir/no-identifiers" ] && { echo "Error: Unknown option '--show-identifiers'" >&2; exit 64; }
@@ -76,6 +78,9 @@ exit 2
     /// The next `count` runs never answer, the ones after them do.
     void setHangingRuns(int count) { write(QStringLiteral("hang-runs"), QByteArray::number(count)); }
     void setFails(const QString &shortcut, bool fails) { flag(QStringLiteral("fail-") + shortcut, fails); }
+
+    /// `list` runs these shell commands first; they end with "exit" to replace its answer.
+    void setListCommands(const QByteArray &commands) { write(QStringLiteral("list-commands"), commands); }
 
     /// The calls so far, e.g. "list|", "run|Sugo Focus On|".
     QStringList calls() const

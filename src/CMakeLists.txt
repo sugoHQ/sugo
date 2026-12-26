@@ -392,6 +392,7 @@ qt6_add_resources(sugo_core "fallbackicons"
 target_sources(sugo_core PRIVATE
     core/TimerCommands.cpp core/TimerCommands.h
     platform/ShortcutsFocusInhibitor.cpp platform/ShortcutsFocusInhibitor.h
+    platform/ToolProcess.cpp platform/ToolProcess.h
 )
 
 # --- macOS port: W4 install the Focus shortcuts ---

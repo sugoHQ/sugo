@@ -2,17 +2,26 @@
 #include "ShortcutsFocusInstaller.h"
 
 #include "ShortcutsFocusInhibitor.h"
+#include "ToolProcess.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
-#include <QProcess>
 #include <QTimer>
 
-#include <memory>
-
 Q_LOGGING_CATEGORY(lcShortcutsInstaller, "sugo.platform.inhibitor.shortcuts.install")
+
+namespace
+{
+QString errorText(const ToolResult &result)
+{
+    // `shortcuts` prints its errors on either channel.
+    QStringList texts{result.standardError, QString::fromUtf8(result.output).trimmed()};
+    texts.removeAll(QString());
+    return texts.isEmpty() ? result.failure : texts.join(QLatin1Char('\n'));
+}
+} // namespace
 
 ShortcutsFocusInstaller::ShortcutsFocusInstaller(QObject *parent)
     : ShortcutsFocusInstaller(Programs(), bundledDirectory(), parent)
@@ -74,12 +83,12 @@ bool ShortcutsFocusInstaller::install()
 void ShortcutsFocusInstaller::installNext()
 {
     // Reads the list first: a shortcut the user already has gets no sheet.
-    runProgram(m_programs.shortcuts, {QStringLiteral("list")}, [this](bool ok, const QByteArray &output, const QString &error) {
-        if (!ok) {
-            fail(QStringLiteral("shortcuts list: ") + error);
+    runTool(this, m_programs.shortcuts, {QStringLiteral("list")}, m_toolTimeoutMs, [this](const ToolResult &result) {
+        if (!result.ok) {
+            fail(QStringLiteral("shortcuts list: ") + errorText(result));
             return;
         }
-        const QStringList present = ShortcutsFocusInhibitor::parseShortcutList(output);
+        const QStringList present = ShortcutsFocusInhibitor::parseShortcutList(result.output);
         while (!m_pending.isEmpty() && present.contains(m_pending.constFirst())) {
             m_pending.removeFirst();
         }
@@ -89,9 +98,9 @@ void ShortcutsFocusInstaller::installNext()
             return;
         }
         const QString name = m_pending.takeFirst();
-        runProgram(m_programs.open, {filePath(name)}, [this, name](bool ok, const QByteArray &, const QString &error) {
-            if (!ok) {
-                fail(QStringLiteral("open: ") + error);
+        runTool(this, m_programs.open, {filePath(name)}, m_toolTimeoutMs, [this, name](const ToolResult &result) {
+            if (!result.ok) {
+                fail(QStringLiteral("open: ") + errorText(result));
                 return;
             }
             m_waitingFor = name;
@@ -104,12 +113,12 @@ void ShortcutsFocusInstaller::installNext()
 
 void ShortcutsFocusInstaller::poll()
 {
-    runProgram(m_programs.shortcuts, {QStringLiteral("list")}, [this](bool ok, const QByteArray &output, const QString &error) {
-        if (!ok) {
-            fail(QStringLiteral("shortcuts list: ") + error);
+    runTool(this, m_programs.shortcuts, {QStringLiteral("list")}, m_toolTimeoutMs, [this](const ToolResult &result) {
+        if (!result.ok) {
+            fail(QStringLiteral("shortcuts list: ") + errorText(result));
             return;
         }
-        if (ShortcutsFocusInhibitor::parseShortcutList(output).contains(m_waitingFor)) {
+        if (ShortcutsFocusInhibitor::parseShortcutList(result.output).contains(m_waitingFor)) {
             m_waitingFor.clear();
             // Back to the list, which also opens the next file.
             installNext();
@@ -121,62 +130,6 @@ void ShortcutsFocusInstaller::poll()
         }
         QTimer::singleShot(m_pollMs, this, &ShortcutsFocusInstaller::poll);
     });
-}
-
-void ShortcutsFocusInstaller::runProgram(const QString &program, const QStringList &arguments, Done done)
-{
-    auto *process = new QProcess(this);
-    auto *timer = new QTimer(process);
-    timer->setSingleShot(true);
-    // finished, errorOccurred and the timeout may each fire; only the first one counts.
-    auto handled = std::make_shared<bool>(false);
-    const auto finishStep = [this, process, timer, handled, done = std::move(done)](bool ok, const QByteArray &output, const QString &error) {
-        if (*handled) {
-            return;
-        }
-        *handled = true;
-        timer->stop();
-        disconnect(process, nullptr, this, nullptr);
-        if (process->state() == QProcess::NotRunning) {
-            process->deleteLater();
-        } else {
-            connect(process, &QProcess::finished, process, &QObject::deleteLater);
-        }
-        done(ok, output, error);
-    };
-
-    connect(process, &QProcess::finished, this, [process, finishStep](int exitCode, QProcess::ExitStatus status) {
-        const QByteArray output = process->readAllStandardOutput();
-        if (status == QProcess::NormalExit && exitCode == 0) {
-            finishStep(true, output, {});
-            return;
-        }
-        // `shortcuts` prints its errors on either channel.
-        QString error = QString::fromUtf8(process->readAllStandardError()).trimmed();
-        const QString text = QString::fromUtf8(output).trimmed();
-        if (!text.isEmpty()) {
-            error = error.isEmpty() ? text : error + QLatin1Char('\n') + text;
-        }
-        if (error.isEmpty()) {
-            error = status == QProcess::NormalExit ? QStringLiteral("exit code %1").arg(exitCode) : QStringLiteral("crashed");
-        }
-        finishStep(false, {}, error);
-    });
-    connect(process, &QProcess::errorOccurred, this, [process, finishStep](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) {
-            finishStep(false, {}, process->errorString());
-        }
-    });
-    const int timeoutMs = m_toolTimeoutMs;
-    connect(timer, &QTimer::timeout, this, [process, finishStep, timeoutMs]() {
-        process->kill();
-        finishStep(false, {}, QStringLiteral("no answer within %1 ms").arg(timeoutMs));
-    });
-
-    process->setProcessChannelMode(QProcess::SeparateChannels);
-    process->setStandardInputFile(QProcess::nullDevice());
-    timer->start(timeoutMs);
-    process->start(program, arguments);
 }
 
 void ShortcutsFocusInstaller::setState(State state)

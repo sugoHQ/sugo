@@ -430,6 +430,32 @@ private Q_SLOTS:
         QVERIFY(!inhibitor->isAvailable());
         QVERIFY(inhibitor->shortcutList().isEmpty());
     }
+
+    void theLogSaysWhyTheListFailed_data()
+    {
+        QTest::addColumn<QByteArray>("commands");
+        QTest::addColumn<QByteArray>("error");
+        QTest::newRow("standard error") << QByteArray("echo ' on stderr ' >&2; exit 1") << QByteArray("on stderr");
+        QTest::newRow("standard output, not read") << QByteArray("echo on stdout; exit 1") << QByteArray("exit code 1");
+        QTest::newRow("both") << QByteArray("echo on stdout; echo on stderr >&2; exit 1") << QByteArray("on stderr");
+        QTest::newRow("nothing") << QByteArray("exit 3") << QByteArray("exit code 3");
+        QTest::newRow("crash") << QByteArray("kill -9 $$") << QByteArray("crashed");
+        QTest::newRow("timeout") << QByteArray("echo on stderr >&2; exec sleep 30") << QByteArray("no answer within 500 ms");
+    }
+
+    void theLogSaysWhyTheListFailed()
+    {
+        QFETCH(QByteArray, commands);
+        QFETCH(QByteArray, error);
+        fake->setListCommands(commands);
+        inhibitor->setTimeoutsForTesting(2000, 500);
+        QSignalSpy listed(inhibitor.get(), &ShortcutsFocusInhibitor::shortcutListChanged);
+        const QByteArray warning = "Cannot list the shortcuts: \"" + error + "\"";
+        QTest::ignoreMessage(QtWarningMsg, warning.constData());
+        inhibitor->refreshShortcutList();
+        QVERIFY(listed.wait(5000));
+        QVERIFY(inhibitor->shortcutList().isEmpty());
+    }
 };
 
 QTEST_GUILESS_MAIN(ShortcutsFocusInhibitorTest)
