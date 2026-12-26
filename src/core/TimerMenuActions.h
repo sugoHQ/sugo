@@ -2,7 +2,6 @@
 #pragma once
 
 #include <QObject>
-#include <QPointer>
 #include <QString>
 
 class PresetModel;
@@ -29,17 +28,10 @@ class TimerMenuActions : public QObject
     Q_OBJECT
 
 public:
-    TimerMenuActions(TimerEngine *engine, PresetModel *presets, QObject *parent = nullptr);
+    /// Adds the entries to `menu`: Start/Pause/Resume, Stop, Skip and the Add Time submenu, then,
+    /// after a separator, the Timer submenu. Destroy this object before the menu.
+    TimerMenuActions(TimerEngine *engine, PresetModel *presets, QMenu *menu, QObject *parent = nullptr);
 
-    /// Adds Start/Pause/Resume, Stop, Skip and the Add Time submenu to `menu`, in that order.
-    void addControls(QMenu *menu);
-    /// Adds the Timer submenu to `menu`.
-    void addTimerMenu(QMenu *menu);
-
-    /// Sets every text and brings the entries up to date: call once the entries are added.
-    void updateTexts();
-    /// Brings the entries in line with the timer's state, phase and timer.
-    void refresh();
     /// Lists the timers again if they changed, and ticks the one in use.
     void rebuildTimerMenu();
 
@@ -48,17 +40,18 @@ Q_SIGNALS:
     void endPhaseRequested(bool skipping);
 
 private:
+    /// Brings the entries in line with the timer's state, phase and timer.
+    void refresh();
     void syncTimerChecks();
 
     TimerEngine *m_engine;
     PresetModel *m_presets;
-    QPointer<QAction> m_toggleAction;
-    QPointer<QAction> m_stopAction;
-    QPointer<QAction> m_skipAction;
-    QPointer<QMenu> m_extendMenu;
-    QList<QPointer<QAction>> m_extendActions; ///< 2, 5 and 10 minutes
-    QPointer<QMenu> m_timerMenu;
-    QPointer<QActionGroup> m_timerGroup;
+    QAction *m_toggleAction;
+    QAction *m_stopAction;
+    QAction *m_skipAction;
+    QMenu *m_extendMenu;
+    QMenu *m_timerMenu;
+    QActionGroup *m_timerGroup;
     QString m_timerMenuKey; ///< What the Timer submenu currently lists, to skip no-op rebuilds.
     QString m_stateKey;     ///< State and phase the entries were last set for.
 };

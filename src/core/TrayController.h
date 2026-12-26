@@ -56,11 +56,12 @@ private:
     void createItem();
     void destroyItem();
     void refresh();
-    void updateTexts();
     void updateStatusLine();
     /// Hides a window on screen, shows a hidden or minimized one.
     void toggleWindow();
     bool windowShown() const;
+    /// "Hide Window" or "Show Window", whichever the window entry does now.
+    QString windowActionText() const;
 
     TimerEngine *m_engine;
     PresetModel *m_presets;
@@ -70,11 +71,8 @@ private:
     std::unique_ptr<QSystemTrayIcon> m_item;
     std::unique_ptr<QMenu> m_menu; ///< The icon's menu; owns the actions below.
     std::unique_ptr<TimerMenuActions> m_timerActions; ///< Start/Pause, Stop, Skip and the Timer submenu.
-    QPointer<QAction> m_statusAction;
-    QPointer<QAction> m_statsAction;
-    QPointer<QAction> m_settingsAction;
-    QPointer<QAction> m_windowAction;
-    QPointer<QAction> m_quitAction;
+    QAction *m_statusAction = nullptr;
+    QAction *m_windowAction = nullptr;
     QString m_menuKey;         ///< State the status line and the visibility were last set for.
     int m_badgeMinutes = -1;   ///< Minutes the badge shows (-1 = none), for describeTray() callers.
     QString m_iconKey;         ///< Everything the drawn icon depends on; empty forces the next draw.
