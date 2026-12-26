@@ -12,15 +12,13 @@
 #include <QIcon>
 #include <QMenu>
 
-#include <iterator>
-
 namespace
 {
 /// The choices of Add Time, as in the window's composer.
 constexpr int kExtendMinutes[] = {2, 5, 10};
 } // namespace
 
-TimerMenuActions::TimerMenuActions(TimerEngine *engine, PresetModel *presets, QObject *parent)
+TimerMenuActions::TimerMenuActions(TimerEngine *engine, PresetModel *presets, QMenu *menu, QObject *parent)
     : QObject(parent)
     , m_engine(engine)
     , m_presets(presets)
@@ -37,55 +35,27 @@ TimerMenuActions::TimerMenuActions(TimerEngine *engine, PresetModel *presets, QO
     connect(presets, &PresetModel::rowsMoved, this, &TimerMenuActions::rebuildTimerMenu);
     connect(presets, &PresetModel::modelReset, this, &TimerMenuActions::rebuildTimerMenu);
     connect(presets, &PresetModel::dataChanged, this, &TimerMenuActions::rebuildTimerMenu);
-}
 
-void TimerMenuActions::addControls(QMenu *menu)
-{
-    m_toggleAction = menu->addAction(QIcon::fromTheme(QStringLiteral("media-playback-start")), QString(), this, [this]() {
+    // refresh() gives the first entry its text and icon.
+    m_toggleAction = menu->addAction(QString(), this, [this]() {
         m_engine->toggle();
     });
-    m_stopAction = menu->addAction(QIcon::fromTheme(QStringLiteral("media-playback-stop")), QString(), this, [this]() {
+    m_stopAction = menu->addAction(QIcon::fromTheme(QStringLiteral("media-playback-stop")), i18n("Stop"), this, [this]() {
         Q_EMIT endPhaseRequested(false);
     });
-    m_skipAction = menu->addAction(QIcon::fromTheme(QStringLiteral("media-skip-forward")), QString(), this, [this]() {
+    m_skipAction = menu->addAction(QIcon::fromTheme(QStringLiteral("media-skip-forward")), i18n("Skip"), this, [this]() {
         Q_EMIT endPhaseRequested(true);
     });
-    m_extendMenu = menu->addMenu(QIcon::fromTheme(QStringLiteral("list-add")), QString());
+    m_extendMenu = menu->addMenu(QIcon::fromTheme(QStringLiteral("list-add")), i18n("Add Time"));
     for (const int minutes : kExtendMinutes) {
-        m_extendActions.append(m_extendMenu->addAction(QString(), this, [this, minutes]() {
+        m_extendMenu->addAction(i18np("%1 Minute", "%1 Minutes", minutes), this, [this, minutes]() {
             m_engine->extend(minutes * 60, TimerEngine::ExtendSource::Menu);
-        }));
+        });
     }
-}
-
-void TimerMenuActions::addTimerMenu(QMenu *menu)
-{
-    m_timerMenu = menu->addMenu(QIcon::fromTheme(QStringLiteral("chronometer")), QString());
+    menu->addSeparator();
+    m_timerMenu = menu->addMenu(QIcon::fromTheme(QStringLiteral("chronometer")), i18n("Timer"));
     m_timerGroup = new QActionGroup(m_timerMenu);
     m_timerGroup->setExclusive(true);
-}
-
-void TimerMenuActions::updateTexts()
-{
-    if (m_timerMenu) {
-        m_timerMenu->setTitle(i18n("Timer"));
-    }
-    if (m_stopAction) {
-        m_stopAction->setText(i18n("Stop"));
-    }
-    if (m_skipAction) {
-        m_skipAction->setText(i18n("Skip"));
-    }
-    if (m_extendMenu) {
-        m_extendMenu->setTitle(i18n("Add Time"));
-    }
-    for (qsizetype i = 0; i < m_extendActions.size() && i < qsizetype(std::size(kExtendMinutes)); ++i) {
-        if (m_extendActions.at(i)) {
-            m_extendActions.at(i)->setText(i18np("%1 Minute", "%1 Minutes", kExtendMinutes[i]));
-        }
-    }
-    m_timerMenuKey.clear();
-    m_stateKey.clear();
     rebuildTimerMenu();
     refresh();
 }
@@ -94,20 +64,18 @@ void TimerMenuActions::refresh()
 {
     const bool idle = m_engine->state() == TimerEngine::State::Idle;
     const bool paused = m_engine->isPaused();
-    if (m_toggleAction) {
-        QString text;
-        if (paused) {
-            text = i18n("Resume");
-        } else if (idle) {
-            text = m_engine->phase() == TimerEngine::Phase::Work ? i18n("Start") : i18n("Start break");
-        } else {
-            text = i18n("Pause");
-        }
-        if (m_toggleAction->text() != text) {
-            m_toggleAction->setText(text);
-            m_toggleAction->setIcon(QIcon::fromTheme(idle || paused ? QStringLiteral("media-playback-start")
-                                                                     : QStringLiteral("media-playback-pause")));
-        }
+    QString text;
+    if (paused) {
+        text = i18n("Resume");
+    } else if (idle) {
+        text = m_engine->phase() == TimerEngine::Phase::Work ? i18n("Start") : i18n("Start break");
+    } else {
+        text = i18n("Pause");
+    }
+    if (m_toggleAction->text() != text) {
+        m_toggleAction->setText(text);
+        m_toggleAction->setIcon(QIcon::fromTheme(idle || paused ? QStringLiteral("media-playback-start")
+                                                                 : QStringLiteral("media-playback-pause")));
     }
 
     // Only a change of state touches the entries: menus shown by the desktop are sent again on each change.
@@ -118,25 +86,14 @@ void TimerMenuActions::refresh()
     }
     m_stateKey = key;
     const bool active = !idle;
-    if (m_stopAction) {
-        m_stopAction->setVisible(active);
-    }
-    if (m_skipAction) {
-        m_skipAction->setVisible(active);
-    }
-    if (m_extendMenu) {
-        m_extendMenu->menuAction()->setVisible(m_engine->isExtendable());
-    }
-    if (m_timerMenu) {
-        m_timerMenu->setEnabled(!active);
-    }
+    m_stopAction->setVisible(active);
+    m_skipAction->setVisible(active);
+    m_extendMenu->menuAction()->setVisible(m_engine->isExtendable());
+    m_timerMenu->setEnabled(!active);
 }
 
 void TimerMenuActions::rebuildTimerMenu()
 {
-    if (!m_timerMenu || !m_timerGroup) {
-        return;
-    }
     const QList<TimerPreset> &list = m_presets->presets();
     // The key covers what the menu entries are made of, NOT which timer is current: choosing another
     // timer must only move the check mark. Rebuilding the entries on every choice gave the desktop a
@@ -177,9 +134,6 @@ void TimerMenuActions::rebuildTimerMenu()
 
 void TimerMenuActions::syncTimerChecks()
 {
-    if (!m_timerGroup) {
-        return;
-    }
     // The group is exclusive: ticking the current timer unticks every other one, and only the
     // actions whose state really changes are announced to the desktop.
     const QString current = m_presets->currentUuid();

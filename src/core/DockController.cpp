@@ -44,12 +44,8 @@ DockController::DockController(TimerEngine *engine, PresetModel *presets, AppSet
     // Start/Pause, Stop, Skip and the timers, as in the menu bar icon's menu. macOS adds the
     // window list and Quit by itself.
     m_menu = std::make_unique<QMenu>();
-    m_timerActions = std::make_unique<TimerMenuActions>(engine, presets);
-    m_timerActions->addControls(m_menu.get());
+    m_timerActions = std::make_unique<TimerMenuActions>(engine, presets, m_menu.get());
     connect(m_timerActions.get(), &TimerMenuActions::endPhaseRequested, this, &DockController::endPhaseRequested);
-    m_menu->addSeparator();
-    m_timerActions->addTimerMenu(m_menu.get());
-    m_timerActions->updateTexts();
     connect(m_menu.get(), &QMenu::aboutToShow, m_timerActions.get(), &TimerMenuActions::rebuildTimerMenu);
     if (m_native.installMenu) {
         m_native.installMenu(m_menu.get());
