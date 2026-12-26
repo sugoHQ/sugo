@@ -579,11 +579,17 @@ private Q_SLOTS:
         engine->setLongBreakSeconds(0);
         engine->setShortBreakSeconds(5 * 60);
         engine->start();
+        elapse(60);      // skipped at once, work would not count
         engine->skip();  // work 1 -> short break
         engine->skip();  // -> work 2
+        elapse(60);
         engine->skip();  // work 2 -> (no long break) -> short break instead
         QCOMPARE(engine->state(), State::ShortBreak);
         QCOMPARE(engine->totalSeconds(), 5 * 60);
+        // Both work phases stay done until that break is over, as in a long break.
+        QCOMPARE(engine->completedCycles(), 2);
+        engine->skip();
+        QCOMPARE(engine->state(), State::Working);
         QCOMPARE(engine->completedCycles(), 0);
 
         // The same when it elapses rather than being skipped.
@@ -594,7 +600,35 @@ private Q_SLOTS:
         elapse(5 * 60);   // -> work 2
         elapse(25 * 60);  // -> short break instead of the long one
         QCOMPARE(engine->state(), State::ShortBreak);
+        QCOMPARE(engine->completedCycles(), 2);
+        elapse(5 * 60);   // -> work 1 of the next set
+        QCOMPARE(engine->state(), State::Working);
         QCOMPARE(engine->completedCycles(), 0);
+
+        // Taken up again, it is still the break that closes the set.
+        QVERIFY(engine->continueFinished());
+        QCOMPARE(engine->state(), State::ShortBreak);
+        QCOMPARE(engine->completedCycles(), 2);
+        elapse(5 * 60);
+        QCOMPARE(engine->state(), State::Working);
+        QCOMPARE(engine->completedCycles(), 0);
+    }
+
+    void customWorkInPlaceOfAClosingShortBreakEndsTheSet()
+    {
+        engine->setCyclesBeforeLong(2);
+        engine->setLongBreakSeconds(0);
+        engine->start();
+        elapse(60);
+        engine->skip();  // work 1 -> short break
+        engine->skip();  // -> work 2
+        elapse(25 * 60); // the closing short break waits
+        QCOMPARE(engine->phase(), Phase::ShortBreak);
+        QCOMPARE(engine->completedCycles(), 2);
+        engine->startCustomWork(10 * 60);
+        QCOMPARE(engine->completedCycles(), 0);
+        elapse(10 * 60);
+        QCOMPARE(engine->completedCycles(), 1);
     }
 
     void bothBreaksZeroGoesStraightBackToWork()
@@ -603,7 +637,10 @@ private Q_SLOTS:
         engine->setLongBreakSeconds(0);
         engine->setShortBreakSeconds(0);
         engine->start();
+        elapse(60);      // skipped at once, work would not count
         engine->skip();  // work 1 -> work 2
+        QCOMPARE(engine->completedCycles(), 1);
+        elapse(60);
         engine->skip();  // work 2 -> work, set ended
         QCOMPARE(engine->state(), State::Working);
         QCOMPARE(engine->completedCycles(), 0);
@@ -619,6 +656,9 @@ private Q_SLOTS:
         engine->setLongBreakSeconds(0);
         engine->start();
         QCOMPARE(engine->state(), State::ShortBreak);
+        QCOMPARE(engine->completedCycles(), 1);
+        elapse(5 * 60);
+        QCOMPARE(engine->phase(), Phase::Work);
         QCOMPARE(engine->completedCycles(), 0);
     }
 
@@ -657,11 +697,12 @@ private Q_SLOTS:
         QCOMPARE(engine->state(), State::Idle);
         QCOMPARE(engine->phase(), Phase::ShortBreak);
         QCOMPARE(engine->remainingSeconds(), 5 * 60);
-        QCOMPARE(engine->completedCycles(), 0);
+        QCOMPARE(engine->completedCycles(), 1);
 
         // With no ordinary break either, Work waits.
         engine->setShortBreakSeconds(0);
         QCOMPARE(phase.count(), 2);
+        QCOMPARE(engine->completedCycles(), 0);
         QCOMPARE(engine->phase(), Phase::Work);
         QCOMPARE(engine->remainingSeconds(), 25 * 60);
     }

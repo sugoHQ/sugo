@@ -166,6 +166,31 @@ private Q_SLOTS:
         QCOMPARE(engine->completedCycles(), 1);
     }
 
+    void aShortBreakClosingTheSetComesBackAsSuch()
+    {
+        // Two rounds and no long break: the second short break closes the set.
+        presets->setCurrentUuid(presets->create({{QStringLiteral("name"), QStringLiteral("Two rounds")},
+                                                 {QStringLiteral("cyclesBeforeLong"), 2},
+                                                 {QStringLiteral("longBreakSeconds"), 0}}));
+        engine->start();
+        elapse(25 * 60);
+        engine->skip(); // the waiting short break
+        engine->start();
+        elapse(25 * 60);
+        engine->start(); // the closing short break
+        elapse(60);
+        QVERIFY(keeper->keepForQuit());
+
+        startRun();
+        QVERIFY(keeper->restore());
+        QCOMPARE(engine->phase(), Phase::ShortBreak);
+        QCOMPARE(engine->completedCycles(), 2);
+        engine->resume();
+        elapse(4 * 60);
+        QCOMPARE(engine->phase(), Phase::Work);
+        QCOMPARE(engine->completedCycles(), 0);
+    }
+
     void theTimerItRanWithIsChosenAgain()
     {
         const QString deep = presets->create({{QStringLiteral("name"), QStringLiteral("Deep work")},

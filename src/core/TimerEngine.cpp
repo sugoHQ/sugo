@@ -232,9 +232,9 @@ void TimerEngine::startCustomWork(int seconds)
     if (m_state != State::Idle && !finished) {
         emitSessionEnded(false, m_clock->monotonicMs());
     }
-    if (m_phase == Phase::LongBreak) {
-        // The long break it replaces closes the set, as skipping it does: otherwise this work
-        // would count as one more cycle and bring another long break.
+    if (closesSet(m_phase)) {
+        // The break it replaces closes the set, as skipping it does: otherwise this work would
+        // count as one more cycle and bring another closing break.
         setCycles(0);
     }
     startPhase(Phase::Work, std::clamp(seconds, 1, PresetLimits::MaxWorkSeconds) * 1000LL);
@@ -387,13 +387,15 @@ void TimerEngine::refresh()
 TimerEngine::Phase TimerEngine::phaseToRun(Phase phase)
 {
     if (phase == Phase::LongBreak && durationMs(phase) <= 0) {
-        // A pending long break whose duration was set to 0 meanwhile: it still ends the set, and
-        // the ordinary break takes its place (normally handled by nextPhaseAfter()).
-        setCycles(0);
+        // No long break (or one set to 0 while it was pending): the ordinary break takes its
+        // place and closes the set.
         phase = Phase::ShortBreak;
     }
     if (phase != Phase::Work && durationMs(phase) <= 0) {
         // A zero-length break means "no break": go straight back to work.
+        if (closesSet(phase)) {
+            setCycles(0);
+        }
         phase = Phase::Work;
     }
     return phase;
@@ -498,25 +500,25 @@ void TimerEngine::emitSessionEnded(bool completed, qint64 endMonoMs)
     Q_EMIT sessionEnded(m_phase, m_startWall, endedAt, activeMs, m_plannedMs, completed);
 }
 
+bool TimerEngine::closesSet(Phase phase) const
+{
+    return phase == Phase::LongBreak
+        || (phase == Phase::ShortBreak && durationMs(Phase::LongBreak) <= 0 && m_cyclesBeforeLong > 0
+            && m_completedCycles >= m_cyclesBeforeLong);
+}
+
 TimerEngine::Phase TimerEngine::nextPhaseAfter(Phase finished)
 {
     switch (finished) {
-    case Phase::Work: {
+    case Phase::Work:
         setCycles(m_completedCycles + 1);
-        Phase brk = (m_cyclesBeforeLong > 0 && m_completedCycles >= m_cyclesBeforeLong) ? Phase::LongBreak
-                                                                                        : Phase::ShortBreak;
-        if (brk == Phase::LongBreak && durationMs(brk) <= 0) {
-            // No long break configured: the set still ends here, with the ordinary break.
-            setCycles(0);
-            brk = Phase::ShortBreak;
-        }
-        // No break at all: back to work.
-        return durationMs(brk) > 0 ? brk : Phase::Work;
-    }
+        return phaseToRun(m_cyclesBeforeLong > 0 && m_completedCycles >= m_cyclesBeforeLong ? Phase::LongBreak
+                                                                                          : Phase::ShortBreak);
     case Phase::ShortBreak:
-        return Phase::Work;
     case Phase::LongBreak:
-        setCycles(0);
+        if (closesSet(finished)) {
+            setCycles(0);
+        }
         return Phase::Work;
     }
     Q_UNREACHABLE_RETURN(Phase::Work);

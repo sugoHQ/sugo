@@ -364,6 +364,7 @@ QQC2.ApplicationWindow {
         property int welcomeWaits: 0
         // The stage at which the timer page's track check began (0: not yet).
         property int trackCheckStage: 0
+        property bool closingBreakAwaited: false
         property bool longSetChecked: false
         property bool typedNoteChecked: false
 
@@ -937,6 +938,30 @@ QQC2.ApplicationWindow {
                 }
                 return true;
             }
+            if (closingBreakAwaited) {
+                // Without a long break the set closes with the short one: the last of the track,
+                // with all the work done.
+                taskNoteDialog.close();
+                const works = [0, 2].map(i => findItem(page, item => item.objectName === "cycleSegment-" + i));
+                const closing = findItem(page, item => item.objectName === "cycleSegment-3");
+                if (TimerEngine.phase !== TimerEngine.Phase.ShortBreak || !closing || !closing.current
+                        || !works.every(work => work && work.done) || page.round !== 2) {
+                    fail(49, "The short break that closes a set is not shown as its last: phase " + TimerEngine.phase
+                         + ", last current " + (closing ? closing.current : "missing") + ", work done "
+                         + works.map(work => work ? work.done : "missing") + ", round " + page.round);
+                    return true;
+                }
+                TimerEngine.start();
+                TimerEngine.stop();
+                if (works[0].done || !works[0].current) {
+                    fail(49, "The track still shows work done after Stop");
+                    return true;
+                }
+                // The longest set: its track lays out on the next tick.
+                PresetModel.update(PresetModel.currentUuid, { cyclesBeforeLong: PresetModel.maxCycles });
+                longSetChecked = true;
+                return false;
+            }
             const first = findItem(page, item => item.objectName === "cycleSegment-0");
             const second = findItem(page, item => item.objectName === "cycleSegment-1");
             if (!first || !second) {
@@ -966,16 +991,11 @@ QQC2.ApplicationWindow {
                      + (tipAgain ? tipAgain.text : "missing") + "\"");
                 return true;
             }
-            const firstAgain = findItem(timerPage, item => item.objectName === "cycleSegment-0");
-            TimerEngine.start();
-            TimerEngine.stop();
-            if (!firstAgain || firstAgain.done || !firstAgain.current) {
-                fail(49, "The track still shows work done after Stop");
-                return true;
-            }
-            // The longest set: its track lays out on the next tick.
-            PresetModel.update(PresetModel.currentUuid, { cyclesBeforeLong: PresetModel.maxCycles });
-            longSetChecked = true;
+            // The second and last work of a set without a long break, again of one second.
+            PresetModel.update(PresetModel.currentUuid, { cyclesBeforeLong: 2, longBreakSeconds: 0 });
+            TimerEngine.startCustomWork(1);
+            trackCheckStage = stage;
+            closingBreakAwaited = true;
             return false;
         }
 

@@ -36,10 +36,10 @@
  * otherwise the engine waits in Idle with phase() set to the upcoming phase. An auto-started
  * transition goes straight from one running state to the next (no Idle in between), and
  * phaseFinished() is emitted after the transition, so listeners see the real new state.
- * A long break with a zero duration still ends the set, with a short break in its place. A
- * break with a zero duration is skipped: the upcoming phase is Work right away. Skipping a
- * work phase counts as a cycle just like finishing it, so skipping through a set reaches the
- * long break.
+ * A long break with a zero duration still ends the set, with a short break in its place: the
+ * cycles are reset when that break ends, as after a long one. A break with a zero duration is
+ * skipped: the upcoming phase is Work right away. Skipping a work phase counts as a cycle just
+ * like finishing it, so skipping through a set reaches the long break.
  *
  * More time
  * ---------
@@ -242,8 +242,11 @@ private:
     qint64 durationMs(Phase phase) const;
     static State stateFor(Phase phase);
 
+    /// Whether `phase` is the break that ends the set: the long one or, without a long break, the
+    /// short one after the last work phase. The cycles are reset when it is over.
+    bool closesSet(Phase phase) const;
     /// The phase that really runs in place of `phase`: a zero long break becomes a short break
-    /// (ending the set, so the cycles reset), a zero break becomes Work.
+    /// (which then closes the set), a zero break becomes Work (resetting the cycles if it closed it).
     Phase phaseToRun(Phase phase);
     /// `plannedMs` < 0 uses the configured duration of the phase.
     void startPhase(Phase phase, qint64 plannedMs = -1);
