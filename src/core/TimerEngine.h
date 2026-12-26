@@ -134,6 +134,10 @@ public:
     /// Uses an externally owned clock (tests).
     TimerEngine(Clock *clock, QObject *parent);
 
+    /// The fixed word for `phase`: "work", "short_break" or "long_break". It is in the kept session's
+    /// file, the usage statistics and the D-Bus status, so it never changes and is not translated.
+    static QString phaseId(Phase phase);
+
     State state() const { return m_state; }
     Phase phase() const { return m_phase; }
     bool isActive() const { return m_state != State::Idle; }
