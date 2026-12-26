@@ -51,6 +51,8 @@ private Q_SLOTS:
     void testNoteLabelsFollowThePeriod();
     void testNotesFollowNewNotesAndRecords();
     void testSessionsOfThePeriodNewestFirst();
+    void testSameStartLatestRecordedFirst();
+    void testNotesLimitCountsOnlyWorkWithANote();
 
 private:
     void insertWork(const QDateTime &start, bool completed = true);
@@ -768,6 +770,45 @@ void TestStatsModel::testSessionsOfThePeriodNewestFirst()
 
     m_model->previousPeriod();
     QCOMPARE(m_model->sessions().size(), 1);
+}
+
+void TestStatsModel::testSameStartLatestRecordedFirst()
+{
+    // Two sessions of the same instant: the one recorded last (the higher id) comes first.
+    const QDateTime start(QDate(2026, 10, 3), QTime(9, 0), QTimeZone::utc());
+    insertNote(start, QStringLiteral("Recorded first"));
+    insertNote(start, QStringLiteral("Recorded last"));
+    insertNote(start.addSecs(-60), QStringLiteral("Earlier, recorded after both"));
+    m_model->refresh();
+
+    const QStringList expected{QStringLiteral("Recorded last"), QStringLiteral("Recorded first"),
+                               QStringLiteral("Earlier, recorded after both")};
+    QCOMPARE(noteTexts(), expected);
+    QStringList sessionNotes;
+    const QVariantList sessions = m_model->sessions();
+    for (const QVariant &entry : sessions) {
+        sessionNotes.append(entry.toMap().value(QStringLiteral("note")).toString());
+    }
+    QCOMPARE(sessionNotes, expected);
+}
+
+void TestStatsModel::testNotesLimitCountsOnlyWorkWithANote()
+{
+    const QDateTime start(QDate(2026, 10, 3), QTime(8, 0), QTimeZone::utc());
+    QStringList expected;
+    for (int i = 0; i < StatsModel::kMaxNotes + 1; ++i) {
+        const QString note = QStringLiteral("Note %1").arg(i);
+        insertNote(start.addSecs(60 * i), note);
+        expected.prepend(note);
+    }
+    expected.removeLast(); // the oldest is one too many
+    // Newer than all of them, but not in the list: they take no place in it either.
+    insertNote(start.addSecs(7200), QStringLiteral("   "));
+    insertNote(start.addSecs(7260), QStringLiteral("A break"), SessionKind::ShortBreak);
+    m_model->refresh();
+
+    QCOMPARE(noteTexts(), expected);
+    QCOMPARE(m_model->sessions().size(), StatsModel::kMaxNotes + 3);
 }
 
 QTEST_MAIN(TestStatsModel)
