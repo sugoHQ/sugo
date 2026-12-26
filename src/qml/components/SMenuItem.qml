@@ -8,7 +8,7 @@ import stream.sugo.app
  * A row of an SMenu: an optional leading icon (`iconName`, a LineIcon), colour dot (`swatch`) or
  * item of its own (`leading`), the label cut with "…" when too long, an optional second line
  * (`description`, the row is then taller) and a check on the right when `checked`.
- * `triggered()` follows a click or Enter; the menu then closes, unless `keepOpen`.
+ * `triggered()` follows a click or Enter; the menu then closes.
  */
 QQC2.AbstractButton {
     id: row
@@ -21,8 +21,6 @@ QQC2.AbstractButton {
     property Component leading
     /// A second, quieter line under the label.
     property string description
-    /// Leaves the menu open after the row is chosen.
-    property bool keepOpen: false
     /// Set by the SMenu holding the row.
     property var menu: null
     /// Lit: under the mouse or chosen with the arrow keys (an SMenu follows its own highlight; a
@@ -57,7 +55,7 @@ QQC2.AbstractButton {
             return;
         }
         triggered();
-        if (menu !== null && !keepOpen) {
+        if (menu !== null) {
             menu.close();
         }
     }
