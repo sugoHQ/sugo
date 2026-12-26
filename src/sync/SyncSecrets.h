@@ -89,6 +89,9 @@ public:
      * changed by `change`. Only after a successful write do values() take the new values.
      * When the write fails, values() stay as they were, but a new refresh token is kept as
      * unsaved (the server already spent the old one), so it is used and written next time.
+     *
+     * The keyring's prompt runs an event loop, so clear() may come during the write (a sign-out):
+     * then the item is removed again, no value comes back, and the write counts as failed.
      */
     bool update(const std::function<void(Values &)> &change);
     /// update() of the refresh token alone.
@@ -109,5 +112,6 @@ private:
     SecretStore *m_store;
     Values m_values;
     QString m_unsavedRefreshToken;
+    quint64 m_clears = 0; ///< clear() calls: a write tells whether one came during it.
     bool m_available = true;
 };

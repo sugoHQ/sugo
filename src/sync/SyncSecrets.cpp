@@ -124,9 +124,16 @@ bool SyncSecrets::replace(Values values)
 
 bool SyncSecrets::write(Values values)
 {
+    const quint64 clears = m_clears;
     QByteArray json = toJson(values);
     const bool ok = m_store->write(itemKey(), QString::fromUtf8(json));
     wipe(json);
+    if (clears != m_clears) {
+        // Cleared while the keyring showed its prompt. The keyring refuses a second write then, so
+        // the old item is still there, or this write has just stored it anew: removed now.
+        m_store->write(itemKey(), QString());
+        return false;
+    }
     if (ok) {
         m_values = std::move(values);
         m_unsavedRefreshToken.clear();
@@ -139,6 +146,7 @@ bool SyncSecrets::write(Values values)
 
 bool SyncSecrets::clear()
 {
+    ++m_clears;
     m_values = Values();
     m_unsavedRefreshToken.clear();
     return m_store->write(itemKey(), QString());
