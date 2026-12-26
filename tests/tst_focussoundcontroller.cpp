@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include <QDateTime>
 #include <QFile>
 #include <QAudioDevice>
 #include <QMediaDevices>
@@ -238,6 +239,53 @@ private Q_SLOTS:
         engine->resume();
         QTRY_VERIFY_WITH_TIMEOUT(startedPlayers().size() == 2 && soundPlaying(), 3000);
         QCOMPARE(startedPrograms(), (QStringList{QStringLiteral("pw-play"), QStringLiteral("aplay"), QStringLiteral("aplay")}));
+    }
+
+    void aFailingPreviewLeavesTheWorkPhaseItsRestarts()
+    {
+        // The one player there is always fails: started once, then restarted three times.
+        sounds->setBackendForTesting(FocusSoundController::Backend::PwPlay);
+        QVERIFY(makeFail("pw-play"));
+        sounds->preview(static_cast<int>(FocusSoundController::Mode::Rain), 50);
+        QTRY_VERIFY_WITH_TIMEOUT(startedPrograms().size() >= 3, 15000);
+        QTest::qWait(500); // that one has failed too: the preview has used up the restarts
+        sounds->stopPreview();
+
+        const qsizetype before = startedPrograms().size();
+        engine->start();
+        QTRY_COMPARE_WITH_TIMEOUT(startedPrograms().size(), before + 4, 15000);
+        QTest::qWait(2000); // longer than the delay of a restart
+        QCOMPARE(startedPrograms().size(), before + 4); // and then it gives up
+    }
+
+    void aWorkPhaseStartedDuringAFailingPreviewGetsItsSound()
+    {
+        sounds->setBackendForTesting(FocusSoundController::Backend::PwPlay);
+        QVERIFY(makeFail("pw-play"));
+        sounds->preview(static_cast<int>(FocusSoundController::Mode::Rain), 50);
+        engine->start();
+        QTRY_VERIFY_WITH_TIMEOUT(startedPrograms().size() >= 4, 15000);
+        QTest::qWait(500); // the last restart has failed: the preview has given up
+        QVERIFY(QFile::remove(dir.filePath(QStringLiteral("audio.raw.fail-pw-play"))));
+        sounds->stopPreview();
+        QTRY_VERIFY_WITH_TIMEOUT(soundPlaying(), 5000);
+    }
+
+    void theEndOfAPreviewDoesNotSkipTheDelayOfARestart()
+    {
+        // Each start of a player writes to this file, so its time is that of the last start.
+        const QString programs = dir.filePath(QStringLiteral("audio.raw.programs"));
+        sounds->setBackendForTesting(FocusSoundController::Backend::PwPlay);
+        QVERIFY(makeFail("pw-play"));
+        sounds->preview(static_cast<int>(FocusSoundController::Mode::Rain), 50);
+        engine->start();
+        QTRY_COMPARE_WITH_TIMEOUT(startedPrograms().size(), 1, 5000);
+        const QDateTime first = QFileInfo(programs).lastModified();
+        QTest::qWait(300); // it has failed, and its restart is waiting
+        sounds->stopPreview();
+        QTRY_COMPARE_WITH_TIMEOUT(startedPrograms().size(), 2, 5000);
+        const qint64 delay = first.msecsTo(QFileInfo(programs).lastModified());
+        QVERIFY2(delay >= 900, qPrintable(QStringLiteral("restarted after %1 ms").arg(delay)));
     }
 
     void whenNoPlayerProgramCanPlayQtMultimediaTakesOver()
