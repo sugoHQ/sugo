@@ -269,7 +269,8 @@ private:
     void discover(std::function<void(bool)> done);
     /// PROPFIND (depth 0) of one property whose value is an href, e.g. the user's principal.
     /// `found` gets the address, or an empty one if the server does not give it (no such
-    /// property, 404, 405, 501); `failed` gets any other answer (a refused login, no connection).
+    /// property, 403, 404, 405, 501); `failed` gets any other answer (a refused login, no
+    /// connection): the lookup stops there.
     void findHref(const QUrl &url, const QByteArray &property, const QString &name, std::function<void(const QUrl &)> found,
                   std::function<void(const Result &)> failed);
     /// The calendars in the collection `url`; `stale` says the account changed meanwhile.
