@@ -11,7 +11,6 @@
 #include <QPointer>
 #include <QSignalSpy>
 #include <QStandardPaths>
-#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
@@ -23,6 +22,7 @@
 
 #include "CalendarSync.h"
 #include "FakeSecretStore.h"
+#include "HttpTestServer.h"
 #include "RedirectServer.h"
 #include "SecretStore.h"
 #include "Settings.h"
@@ -108,34 +108,14 @@ QByteArray multistatus(const QString &prefix)
 }
 } // namespace
 
-class FakeServer : public QObject
+class FakeServer : public HttpTestServer
 {
 public:
-    struct Request {
-        QByteArray method;
-        QByteArray path;
-        QByteArray body;
-        QHash<QByteArray, QByteArray> headers;
+    struct Request : HttpTestServer::Request {
         qint64 at = 0;
     };
 
-    FakeServer()
-    {
-        m_clock.start();
-        const bool ok = m_server.listen(QHostAddress::LocalHost, 0);
-        Q_ASSERT(ok);
-        Q_UNUSED(ok);
-        connect(&m_server, &QTcpServer::newConnection, this, &FakeServer::onConnection);
-    }
-
-    ~FakeServer() override
-    {
-        for (QTcpSocket *s : m_buffers.keys()) {
-            QObject::disconnect(s, nullptr, this, nullptr);
-        }
-    }
-
-    QString base() const { return QStringLiteral("http://127.0.0.1:%1").arg(m_server.serverPort()); }
+    FakeServer() { m_clock.start(); }
 
     int count(const QByteArray &method, const QByteArray &prefix = QByteArray()) const
     {
@@ -195,67 +175,28 @@ public:
     }
 
 private:
-    void onConnection()
+    void handle(QTcpSocket *s, const HttpTestServer::Request &request) override
     {
-        while (QTcpSocket *s = m_server.nextPendingConnection()) {
-            m_buffers[s];
-            connect(s, &QTcpSocket::readyRead, this, [this, s]() { process(s); });
-            connect(s, &QTcpSocket::disconnected, this, [this, s]() {
-                m_buffers.remove(s);
-                s->deleteLater();
-            });
+        const Request req{request, m_clock.elapsed()};
+        requests.append(req);
+        if (onRequest) {
+            onRequest(req);
         }
-    }
-
-    void process(QTcpSocket *s)
-    {
-        QByteArray &buf = m_buffers[s];
-        buf += s->readAll();
-        while (true) {
-            const int idx = buf.indexOf("\r\n\r\n");
-            if (idx < 0) {
-                return;
-            }
-            const QList<QByteArray> lines = buf.left(idx).split('\n');
-            Request req;
-            const QList<QByteArray> first = lines.first().trimmed().split(' ');
-            req.method = first.value(0);
-            req.path = first.value(1);
-            for (int i = 1; i < lines.size(); ++i) {
-                const int colon = lines.at(i).indexOf(':');
-                if (colon > 0) {
-                    req.headers.insert(lines.at(i).left(colon).trimmed().toLower(), lines.at(i).mid(colon + 1).trimmed());
-                }
-            }
-            const int len = req.headers.value("content-length").toInt();
-            if (buf.size() < idx + 4 + len) {
-                return;
-            }
-            req.body = buf.mid(idx + 4, len);
-            buf.remove(0, idx + 4 + len);
-            req.at = m_clock.elapsed();
-            requests.append(req);
-            if (onRequest) {
-                onRequest(req);
-            }
-            if (hold && hold(req)) {
-                m_held.append({QPointer<QTcpSocket>(s), req});
-                continue;
-            }
-            respond(s, req);
+        if (hold && hold(req)) {
+            m_held.append({QPointer<QTcpSocket>(s), req});
+            return;
         }
+        respond(s, req);
     }
 
     void reply(QTcpSocket *s, int status, const QByteArray &body = QByteArray(), const QByteArray &type = "application/json",
                const QByteArray &retryAfter = QByteArray())
     {
-        QByteArray out = "HTTP/1.1 " + QByteArray::number(status) + " X\r\nContent-Type: " + type + "\r\n";
+        Headers headers{{"Content-Type", type}};
         if (!retryAfter.isEmpty()) {
-            out += "Retry-After: " + retryAfter + "\r\n";
+            headers.append({"Retry-After", retryAfter});
         }
-        out += "Content-Length: " + QByteArray::number(body.size()) + "\r\nConnection: keep-alive\r\n\r\n" + body;
-        s->write(out);
-        s->flush();
+        send(s, status, headers, body);
     }
 
     void respond(QTcpSocket *s, const Request &req)
@@ -344,8 +285,6 @@ private:
 
     QByteArray user() const { return (userId.isEmpty() ? loginName : userId).toUtf8(); }
 
-    QTcpServer m_server;
-    QHash<QTcpSocket *, QByteArray> m_buffers;
     QList<std::pair<QPointer<QTcpSocket>, Request>> m_held;
     QElapsedTimer m_clock;
 };
