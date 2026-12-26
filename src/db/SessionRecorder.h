@@ -113,8 +113,14 @@ private Q_SLOTS:
                         bool completed);
 
 private:
-    bool store(const SessionRecord &record);
+    /// Stores `record`, or the new end of its row if it has an id; false if the database refuses it.
+    /// `late`: it had to wait, so a note may have been asked for meanwhile (m_storedLate).
+    bool store(const SessionRecord &record, bool late);
+    /// Stores the waiting sessions, oldest first, up to the first one the database refuses.
     void storeUnsaved();
+    /// Stores `record`, or keeps it for a retry if the database refuses it or older ones still
+    /// wait. Call storeUnsaved() first.
+    void storeOrKeep(const SessionRecord &record);
 
     PresetModel *m_presets;
     SessionRepository *m_repository;
