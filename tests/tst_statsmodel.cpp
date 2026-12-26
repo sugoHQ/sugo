@@ -53,6 +53,7 @@ private Q_SLOTS:
     void testSessionsOfThePeriodNewestFirst();
     void testSameStartLatestRecordedFirst();
     void testNotesLimitCountsOnlyWorkWithANote();
+    void testWithoutARepositoryNothingIsLeft();
 
 private:
     void insertWork(const QDateTime &start, bool completed = true);
@@ -809,6 +810,34 @@ void TestStatsModel::testNotesLimitCountsOnlyWorkWithANote()
 
     QCOMPARE(noteTexts(), expected);
     QCOMPARE(m_model->sessions().size(), StatsModel::kMaxNotes + 3);
+}
+
+void TestStatsModel::testWithoutARepositoryNothingIsLeft()
+{
+    insertNote(QDateTime(QDate(2026, 10, 3), QTime(9, 0), QTimeZone::utc()), QStringLiteral("A note"));
+    m_model->refresh();
+    QCOMPARE(m_model->currentStreak(), 1);
+
+    QSignalSpy notesSpy(m_model.get(), &StatsModel::notesChanged);
+    QSignalSpy sessionsSpy(m_model.get(), &StatsModel::sessionsChanged);
+    m_model->attach(nullptr);
+    QCOMPARE(notesSpy.count(), 1);
+    QCOMPARE(sessionsSpy.count(), 1);
+    QVERIFY(m_model->notes().isEmpty());
+    QVERIFY(m_model->sessions().isEmpty());
+    QVERIFY(!m_model->hasData());
+    QCOMPARE(m_model->currentStreak(), 0);
+    QCOMPARE(m_model->bestStreak(), 0);
+
+    // Another history: nothing of the one before is counted with it.
+    Database other(QStringLiteral(":memory:"));
+    QVERIFY(other.open());
+    SessionRepository otherRepo(other.connectionName());
+    m_model->attach(&otherRepo);
+    QCOMPARE(m_model->bestStreak(), 0);
+    m_model->attach(m_repo.get());
+    QCOMPARE(m_model->currentStreak(), 1);
+    QCOMPARE(noteTexts(), QStringList{QStringLiteral("A note")});
 }
 
 QTEST_MAIN(TestStatsModel)
