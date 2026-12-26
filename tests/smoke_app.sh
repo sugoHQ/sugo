@@ -7,6 +7,16 @@ mode=${2:-startup}
 runtime_dir=$(mktemp -d "${TMPDIR:-/tmp}/sugo-smoke.XXXXXX")
 trap 'rm -rf "$runtime_dir"' EXIT
 
+# Waits until the process <pid> is gone, for at most <tenths> of a second; fails if it is still there.
+wait_gone() {
+    local pid=$1 ticks=$2
+    while kill -0 "$pid" 2>/dev/null; do
+        ((ticks > 0)) || return 1
+        sleep 0.1
+        ticks=$((ticks - 1))
+    done
+}
+
 # Like GNU `timeout --signal=TERM --kill-after=2s <seconds>`, also with bash 3.2 and BSD tools
 # (macOS): runs the command, sends SIGTERM after <seconds>, SIGKILL 2 s later. Exit status: the
 # command's, 124 if it was stopped with SIGTERM, 137 if it needed SIGKILL.
@@ -17,23 +27,12 @@ run_with_timeout() {
     "$@" &
     local pid=$!
     (
-        ticks=$((seconds * 10))
-        while ((ticks > 0)) && kill -0 "$pid" 2>/dev/null; do
-            sleep 0.1
-            ticks=$((ticks - 1))
-        done
-        kill -0 "$pid" 2>/dev/null || exit 0
+        wait_gone "$pid" $((seconds * 10)) && exit 0
         : >"$runtime_dir/timed-out"
         kill -TERM "$pid" 2>/dev/null
-        ticks=20
-        while ((ticks > 0)) && kill -0 "$pid" 2>/dev/null; do
-            sleep 0.1
-            ticks=$((ticks - 1))
-        done
-        if kill -0 "$pid" 2>/dev/null; then
-            : >"$runtime_dir/killed"
-            kill -KILL "$pid" 2>/dev/null
-        fi
+        wait_gone "$pid" 20 && exit 0
+        : >"$runtime_dir/killed"
+        kill -KILL "$pid" 2>/dev/null
     ) </dev/null >/dev/null 2>&1 &
     local watcher=$!
     local status=0
@@ -47,10 +46,15 @@ run_with_timeout() {
     return "$status"
 }
 
-# Isolated data: SUGO_DATA_DIR holds the database and the settings on every system (on macOS
-# QStandardPaths ignores the XDG variables); the XDG variables isolate everything else on Linux.
+# What every run starts the app with: no display, no session bus, isolated data. SUGO_DATA_DIR holds
+# the database and the settings on every system (on macOS QStandardPaths ignores the XDG variables);
+# the XDG variables isolate everything else on Linux.
 mkdir -p "$runtime_dir/data/sugo"
-isolation="SUGO_DATA_DIR=$runtime_dir/data/sugo"
+app_env=(env QT_QPA_PLATFORM=offscreen
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null
+    SUGO_DATA_DIR="$runtime_dir/data/sugo"
+    XDG_DATA_HOME="$runtime_dir/data"
+    XDG_CONFIG_HOME="$runtime_dir/config")
 
 # The output of the quit and startup runs, where main.cpp does not count QML warnings itself:
 # the script looks for them there, with the pattern of shutdown_app.sh.
@@ -119,17 +123,18 @@ PY
     smoke_page=about
 fi
 
+case $mode in
+    startup | quit) ;;
+    stats) app_env+=(SUGO_STATS_SMOKE_TEST=1) ;;
+    *) app_env+=(SUGO_SMOKE_PAGE="$smoke_page") ;;
+esac
+
 set +e
 # Quit: started normally, then ended with SIGTERM (as the system does at logout): it must quit
 # by itself, cleanly (exit status 0, no QML warnings), within 10 seconds. Works without D-Bus,
 # so on every system (Linux also runs tst_app_shutdown, over a private bus).
 if [[ $mode == quit ]]; then
-    env QT_QPA_PLATFORM=offscreen \
-        DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null \
-        "$isolation" \
-        XDG_DATA_HOME="$runtime_dir/data" \
-        XDG_CONFIG_HOME="$runtime_dir/config" \
-        "$app" >"$log" 2>&1 &
+    "${app_env[@]}" "$app" >"$log" 2>&1 &
     pid=$!
     sleep 4
     if ! kill -0 "$pid" 2>/dev/null; then
@@ -139,12 +144,7 @@ if [[ $mode == quit ]]; then
         exit 1
     fi
     kill -TERM "$pid"
-    ticks=100
-    while ((ticks > 0)) && kill -0 "$pid" 2>/dev/null; do
-        sleep 0.1
-        ticks=$((ticks - 1))
-    done
-    if kill -0 "$pid" 2>/dev/null; then
+    if ! wait_gone "$pid" 100; then
         kill -KILL "$pid" 2>/dev/null
         echo "Sugo did not quit within 10 seconds of SIGTERM" >&2
         show_log
@@ -162,23 +162,7 @@ if [[ $mode == quit ]]; then
 fi
 
 if [[ $mode != startup ]]; then
-    if [[ $mode == stats ]]; then
-        run_with_timeout 8 env QT_QPA_PLATFORM=offscreen \
-            SUGO_STATS_SMOKE_TEST=1 \
-            DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null \
-            "$isolation" \
-            XDG_DATA_HOME="$runtime_dir/data" \
-            XDG_CONFIG_HOME="$runtime_dir/config" \
-            "$app"
-    else
-        run_with_timeout 8 env QT_QPA_PLATFORM=offscreen \
-            SUGO_SMOKE_PAGE="$smoke_page" \
-            DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null \
-            "$isolation" \
-            XDG_DATA_HOME="$runtime_dir/data" \
-            XDG_CONFIG_HOME="$runtime_dir/config" \
-            "$app"
-    fi
+    run_with_timeout 8 "${app_env[@]}" "$app"
     status=$?
     set -e
     if [[ $status -ne 0 ]]; then
@@ -202,12 +186,7 @@ if [[ $mode != startup ]]; then
     exit 0
 fi
 
-run_with_timeout 8 env QT_QPA_PLATFORM=offscreen \
-    DBUS_SESSION_BUS_ADDRESS=unix:path=/dev/null \
-    "$isolation" \
-    XDG_DATA_HOME="$runtime_dir/data" \
-    XDG_CONFIG_HOME="$runtime_dir/config" \
-    "$app" >"$log" 2>&1
+run_with_timeout 8 "${app_env[@]}" "$app" >"$log" 2>&1
 status=$?
 set -e
 
