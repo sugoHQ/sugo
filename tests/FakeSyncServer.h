@@ -196,7 +196,6 @@ public:
         }
     }
 
-    QString userCodeFor(const QString &deviceCode) const { return codes.value(deviceCode).userCode; }
     /// The device code of a user code ("" if none).
     QString deviceCodeFor(const QString &userCode) const
     {
