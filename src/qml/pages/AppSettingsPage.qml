@@ -162,6 +162,30 @@ QQC2.Page {
         }
         return false;
     }
+    /// What the Test connection ("test") and Find calendars ("refresh") buttons do when clicked.
+    function runCalendarRequest(action: string): void {
+        if (!page.commitCalendarFields()) {
+            return;
+        }
+        // CalendarSync runs one request at a time and would ignore this one: the test keeps its
+        // result. (Find calendars is not greyed out for it: see calAction.)
+        if (page.calAction === "test") {
+            return;
+        }
+        // Set before the request starts: the status changes during the call, and calRefreshing
+        // reads it then.
+        page.calAction = action;
+        if (action === "test") {
+            CalendarSync.testConnection();
+        } else {
+            CalendarSync.refreshCalendars();
+        }
+        // Nothing was started (e.g. not signed in yet): a later request's result must not be
+        // taken for this one's.
+        if (!page.calWorking) {
+            page.calAction = "";
+        }
+    }
 
     // The timers, for the Timers category: one group per category, in the order of the list
     // (the timers without a category last, under "Other"). Read again whenever a timer changes.
@@ -872,6 +896,17 @@ QQC2.Page {
     component SettingRow: FormRow {
         fadeWhenDisabled: true
         Accessible.ignored: true
+    }
+
+    /// Tests the connection to the calendar; shows a check mark for a while when it works.
+    component CalendarTestButton: SButton {
+        kind: "ghost"
+        iconOnly: true
+        text: i18n("Test connection")
+        iconName: page.calTestOk ? "check" : "refresh"
+        // Not while any request runs: the test would not run, yet look passed.
+        enabled: !page.calWorking
+        onClicked: page.runCalendarRequest("test")
     }
 
     /// A timer in the Timers category: its name and durations; a click opens its page.
@@ -1754,26 +1789,8 @@ QQC2.Page {
                                     iconName: "close"
                                     onClicked: CalendarSync.cancelLogin()
                                 }
-                                SButton {
-                                    kind: "ghost"
-                                    iconOnly: true
+                                CalendarTestButton {
                                     visible: page.calConnected && !page.calWaiting
-                                    text: i18n("Test connection")
-                                    iconName: page.calTestOk ? "check" : "refresh"
-                                    // Not while any request runs: the test would not run, yet look passed.
-                                    enabled: !page.calWorking
-                                    onClicked: {
-                                        if (!page.commitCalendarFields()) {
-                                            return;
-                                        }
-                                        page.calAction = "test";
-                                        CalendarSync.testConnection();
-                                        // Nothing was started (e.g. not signed in yet): a later request's
-                                        // result must not be taken for this one's.
-                                        if (!page.calWorking) {
-                                            page.calAction = "";
-                                        }
-                                    }
                                 }
                                 SButton {
                                     kind: "ghost"
@@ -1857,26 +1874,7 @@ QQC2.Page {
                     SettingRow {
                         visible: page.calCustom && page.calConfigured
                         title: i18n("Connection")
-                        SButton {
-                            kind: "ghost"
-                            iconOnly: true
-                            text: i18n("Test connection")
-                            iconName: page.calTestOk ? "check" : "refresh"
-                            // Not while any request runs: the test would not run, yet look passed.
-                            enabled: !page.calWorking
-                            onClicked: {
-                                if (!page.commitCalendarFields()) {
-                                    return;
-                                }
-                                page.calAction = "test";
-                                CalendarSync.testConnection();
-                                // Nothing was started (e.g. not signed in yet): a later request's
-                                // result must not be taken for this one's.
-                                if (!page.calWorking) {
-                                    page.calAction = "";
-                                }
-                            }
-                        }
+                        CalendarTestButton {}
                         SButton {
                             kind: "ghost"
                             iconOnly: true
@@ -1998,23 +1996,7 @@ QQC2.Page {
                             QQC2.ToolTip.text: i18n("Find calendars")
                             QQC2.ToolTip.visible: hovered
                             QQC2.ToolTip.delay: Theme.toolTipDelay
-                            onClicked: {
-                                if (!page.commitCalendarFields()) {
-                                    return;
-                                }
-                                // CalendarSync runs one request at a time and would ignore this one: the
-                                // test keeps its result. (Not greyed out for it: see calAction.)
-                                if (page.calAction === "test") {
-                                    return;
-                                }
-                                page.calAction = "refresh";
-                                CalendarSync.refreshCalendars();
-                                // Nothing was started (e.g. not signed in yet): a later request's
-                                // result must not be taken for this one's.
-                                if (!page.calWorking) {
-                                    page.calAction = "";
-                                }
-                            }
+                            onClicked: page.runCalendarRequest("refresh")
                         }
                     }
 
