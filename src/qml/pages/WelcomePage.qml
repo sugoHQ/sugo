@@ -750,7 +750,6 @@ QQC2.Page {
                     id: ring
                     anchors.fill: parent
                     lineWidth: Theme.spaceSm
-                    animated: false
                     progress: {
                         // Ease in and out over three long durations.
                         const t = Math.max(0, Math.min(1, (readyStep.clock - Theme.durationStagger) / (Theme.durationLong * 3)));
