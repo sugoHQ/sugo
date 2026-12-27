@@ -101,8 +101,6 @@ QtObject {
     readonly property int iconMd: 20
     readonly property int iconLg: 32
     readonly property int iconXl: 40
-    /// The application icon in the welcome tour.
-    readonly property int logoHero: 128
 
     readonly property int controlHeight: 30
     readonly property int controlHeightLg: 40

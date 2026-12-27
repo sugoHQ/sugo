@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -136,6 +137,14 @@ struct TestSigner {
         return QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(signature), int(sizeof signature)).toBase64());
     }
 };
+
+/// Lets the periodic check read the feed again, once, and waits until its answer was handled.
+void refreshOnce(UpdateChecker &checker)
+{
+    QSignalSpy answered(checker.findChild<QNetworkAccessManager *>(), &QNetworkAccessManager::finished);
+    checker.scheduleChecksForTesting(0, 60 * 60 * 1000);
+    QTRY_COMPARE(answered.count(), 1);
+}
 
 /// The id of a process that has ended: what the restart waits for in the tests.
 qint64 endedProcessId()
@@ -747,6 +756,8 @@ private Q_SLOTS:
         checker.checkForUpdates();
         QTRY_COMPARE(checker.status(), UpdateChecker::Status::Error);
         QCOMPARE(checker.errorMessage(), QStringLiteral("The update information is incomplete."));
+        QCOMPARE(checker.latestVersion(), QStringLiteral("2.0.0")); // the version and its page are still told
+        QCOMPARE(checker.releaseUrl(), QStringLiteral("https://github.com/MineraleYT/sugo/releases/tag/v2.0.0"));
         QCOMPARE(readFile(release.appImage), release.oldContent);
         qunsetenv("SUGO_OVERRIDE_VERSION");
     }
@@ -804,6 +815,98 @@ private Q_SLOTS:
         checker.installUpdate();
         QTRY_COMPARE_WITH_TIMEOUT(checker.status(), UpdateChecker::Status::ReadyToRestart, 10000);
         QCOMPARE(readFile(release.appImage), release.newContent);
+        qunsetenv("SUGO_OVERRIDE_VERSION");
+    }
+
+    void refreshReplacesOrKeepsTheFoundUpdate_data()
+    {
+        QTest::addColumn<QString>("version"); // empty: no feed, the request fails
+        QTest::addColumn<QJsonObject>("changes");
+        QTest::addColumn<UpdateChecker::Status>("status");
+        QTest::addColumn<QString>("latestVersion");
+        QTest::addColumn<int>("announcements");
+        const QString found = QStringLiteral("2.0.0");
+        const QString newer = QStringLiteral("2.0.1");
+        const QString current = QStringLiteral("1.0.0");
+        const auto available = UpdateChecker::Status::UpdateAvailable;
+        // A feed that was read is announced once, even when the status stays the same.
+        QTest::newRow("same version") << found << QJsonObject() << available << found << 1;
+        QTest::newRow("newer version") << newer << QJsonObject() << available << newer << 1;
+        QTest::newRow("up to date") << current << QJsonObject() << UpdateChecker::Status::UpToDate << current << 1;
+        // One that was not keeps the update found, its download included, and announces nothing.
+        QTest::newRow("newer without checksum") << newer << QJsonObject{{QStringLiteral("sha256"), QString()}, {QStringLiteral("size"), 1000}}
+                                                << available << found << 0;
+        QTest::newRow("newer from a foreign address") << newer << QJsonObject{{QStringLiteral("url"), QStringLiteral("file:///etc/passwd")}}
+                                                      << available << found << 0;
+        QTest::newRow("failed request") << QString() << QJsonObject() << available << found << 0;
+    }
+
+    void refreshReplacesOrKeepsTheFoundUpdate()
+    {
+        QFETCH(QString, version);
+        QFETCH(QJsonObject, changes);
+        QFETCH(UpdateChecker::Status, status);
+        QFETCH(QString, latestVersion);
+        QFETCH(int, announcements);
+        qputenv("SUGO_OVERRIDE_VERSION", "1.0.0");
+        LocalRelease release;
+        UpdateChecker checker;
+        release.setUp(checker);
+        checker.checkForUpdates();
+        QTRY_COMPARE(checker.status(), UpdateChecker::Status::UpdateAvailable);
+
+        if (version.isEmpty()) {
+            QVERIFY(QFile::remove(release.feed));
+        } else {
+            release.announce(version, changes);
+        }
+        QSignalSpy changed(&checker, &UpdateChecker::statusChanged);
+        refreshOnce(checker);
+        QCOMPARE(changed.count(), announcements);
+        QCOMPARE(checker.status(), status);
+        QCOMPARE(checker.latestVersion(), latestVersion);
+        QCOMPARE(checker.releaseUrl(), QString(QStringLiteral("https://github.com/MineraleYT/sugo/releases/tag/v") + latestVersion));
+        QVERIFY(checker.errorMessage().isEmpty());
+
+        const bool available = status == UpdateChecker::Status::UpdateAvailable;
+        QCOMPARE(checker.isInstallable(), available);
+        checker.installUpdate();
+        if (available) {
+            QTRY_COMPARE_WITH_TIMEOUT(checker.status(), UpdateChecker::Status::ReadyToRestart, 10000);
+        }
+        QCOMPARE(checker.status(), available ? UpdateChecker::Status::ReadyToRestart : status);
+        QCOMPARE(readFile(release.appImage), available ? release.newContent : release.oldContent);
+        qunsetenv("SUGO_OVERRIDE_VERSION");
+    }
+
+    void refreshWithoutAValidSignatureOnlyReports()
+    {
+        // The feed was read, so what it says replaces the update found: its download too.
+        qputenv("SUGO_OVERRIDE_VERSION", "1.0.0");
+        const TestSigner signer;
+        LocalRelease release;
+        const QString signature = signer.sign(QStringLiteral("2.0.0"), QUrl::fromLocalFile(release.build).toString(),
+                                              QString::fromLatin1(QCryptographicHash::hash(release.newContent, QCryptographicHash::Sha256).toHex()),
+                                              release.newContent.size());
+        release.announce(QStringLiteral("2.0.0"), {{QStringLiteral("signature"), signature}});
+        UpdateChecker checker;
+        release.setUp(checker);
+        checker.setUpdatePublicKeyForTesting(signer.publicKey);
+        checker.checkForUpdates();
+        QTRY_COMPARE(checker.status(), UpdateChecker::Status::UpdateAvailable);
+        QVERIFY(checker.isInstallable());
+
+        release.announce(QStringLiteral("2.0.1"), {{QStringLiteral("signature"), signature}}); // another version's
+        QSignalSpy changed(&checker, &UpdateChecker::statusChanged);
+        QTest::ignoreMessage(QtWarningMsg, "The update feed's entry has no valid signature: the update is only reported");
+        refreshOnce(checker);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(checker.status(), UpdateChecker::Status::UpdateAvailable);
+        QCOMPARE(checker.latestVersion(), QStringLiteral("2.0.1"));
+        QVERIFY(!checker.isInstallable());
+        checker.installUpdate();
+        QCOMPARE(checker.status(), UpdateChecker::Status::UpdateAvailable);
+        QCOMPARE(readFile(release.appImage), release.oldContent);
         qunsetenv("SUGO_OVERRIDE_VERSION");
     }
 

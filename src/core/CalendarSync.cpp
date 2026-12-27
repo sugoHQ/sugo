@@ -58,6 +58,23 @@ QString settingsKey(const QString &group, const char *key)
     return group + QLatin1Char('/') + QLatin1String(key);
 }
 
+/// A list of the queue group, kept as compact JSON.
+QJsonArray readArray(const QSettings &config, const char *key)
+{
+    return QJsonDocument::fromJson(config.value(settingsKey(QLatin1String(kQueueGroup), key)).toString().toUtf8()).array();
+}
+
+/// An empty list leaves no key behind.
+void writeArray(QSettings &config, const char *key, const QJsonArray &array)
+{
+    const QString path = settingsKey(QLatin1String(kQueueGroup), key);
+    if (array.isEmpty()) {
+        config.remove(path);
+    } else {
+        config.setValue(path, QString::fromUtf8(QJsonDocument(array).toJson(QJsonDocument::Compact)));
+    }
+}
+
 const QString kNextcloud = QStringLiteral("nextcloud");
 const QString kCaldav = QStringLiteral("caldav");
 
@@ -731,69 +748,65 @@ QString CalendarSync::currentAccount() const
     return m_provider + QLatin1Char('\n') + m_username + QLatin1Char('\n') + server.toString();
 }
 
+QJsonObject CalendarSync::Pending::toJson() const
+{
+    return {
+        {QStringLiteral("uid"), uid},
+        {QStringLiteral("account"), account},
+        {QStringLiteral("urls"), QJsonArray::fromStringList(urls)},
+        {QStringLiteral("id"), record.id},
+        {QStringLiteral("startedAtMs"), record.startedAtMs},
+        {QStringLiteral("endedAtMs"), record.endedAtMs},
+        {QStringLiteral("durationSec"), record.durationSec},
+        {QStringLiteral("plannedSec"), record.plannedSec},
+        {QStringLiteral("presetUuid"), record.presetUuid},
+        {QStringLiteral("presetName"), record.presetName},
+        {QStringLiteral("category"), record.category},
+        {QStringLiteral("note"), record.note},
+    };
+}
+
+CalendarSync::Pending CalendarSync::Pending::fromJson(const QJsonObject &o)
+{
+    Pending item;
+    item.uid = o.value(QLatin1String("uid")).toString();
+    item.account = o.value(QLatin1String("account")).toString();
+    for (const QJsonValue &url : o.value(QLatin1String("urls")).toArray()) {
+        item.urls.append(url.toString());
+    }
+    // Saved by a development build before "urls": one address.
+    if (const QString url = o.value(QLatin1String("url")).toString(); item.urls.isEmpty() && !url.isEmpty()) {
+        item.urls.append(url);
+    }
+    SessionRecord &r = item.record;
+    r.id = o.value(QLatin1String("id")).toInteger();
+    r.kind = SessionKind::Work; // only completed work is ever queued
+    r.startedAtMs = o.value(QLatin1String("startedAtMs")).toInteger();
+    r.endedAtMs = o.value(QLatin1String("endedAtMs")).toInteger();
+    r.durationSec = o.value(QLatin1String("durationSec")).toInt();
+    r.plannedSec = o.value(QLatin1String("plannedSec")).toInt();
+    r.completed = true;
+    r.presetUuid = o.value(QLatin1String("presetUuid")).toString();
+    r.presetName = o.value(QLatin1String("presetName")).toString();
+    r.category = o.value(QLatin1String("category")).toString();
+    r.note = o.value(QLatin1String("note")).toString();
+    return item;
+}
+
 void CalendarSync::loadQueue()
 {
-    const QString group = QLatin1String(kQueueGroup);
-    const QJsonArray pending = QJsonDocument::fromJson(m_config->value(settingsKey(group, kQueuePending)).toString().toUtf8()).array();
-    for (const QJsonValue &value : pending) {
-        const QJsonObject o = value.toObject();
-        Pending item;
-        item.uid = o.value(QLatin1String("uid")).toString();
-        item.account = o.value(QLatin1String("account")).toString();
-        for (const QJsonValue &url : o.value(QLatin1String("urls")).toArray()) {
-            item.urls.append(url.toString());
+    const auto load = [this](const char *key, QList<Pending> &list, int limit) {
+        const QJsonArray array = readArray(*m_config, key);
+        for (const QJsonValue &value : array) {
+            const Pending item = Pending::fromJson(value.toObject());
+            if (!item.uid.isEmpty() && !item.account.isEmpty() && list.size() < limit) {
+                list.append(item);
+            }
         }
-        // Saved by a development build before "urls": one address.
-        if (const QString url = o.value(QLatin1String("url")).toString(); item.urls.isEmpty() && !url.isEmpty()) {
-            item.urls.append(url);
-        }
-        SessionRecord &r = item.record;
-        r.id = o.value(QLatin1String("id")).toInteger();
-        r.kind = SessionKind::Work;
-        r.startedAtMs = o.value(QLatin1String("startedAtMs")).toInteger();
-        r.endedAtMs = o.value(QLatin1String("endedAtMs")).toInteger();
-        r.durationSec = o.value(QLatin1String("durationSec")).toInt();
-        r.plannedSec = o.value(QLatin1String("plannedSec")).toInt();
-        r.completed = true;
-        r.presetUuid = o.value(QLatin1String("presetUuid")).toString();
-        r.presetName = o.value(QLatin1String("presetName")).toString();
-        r.category = o.value(QLatin1String("category")).toString();
-        r.note = o.value(QLatin1String("note")).toString();
-        if (!item.uid.isEmpty() && !item.account.isEmpty() && m_queue.size() < kMaxQueue) {
-            m_queue.append(item);
-        }
-    }
-    const QJsonArray sent = QJsonDocument::fromJson(m_config->value(settingsKey(group, kQueueSent)).toString().toUtf8()).array();
-    for (const QJsonValue &value : sent) {
-        const QJsonObject o = value.toObject();
-        Pending item;
-        item.uid = o.value(QLatin1String("uid")).toString();
-        item.account = o.value(QLatin1String("account")).toString();
-        for (const QJsonValue &url : o.value(QLatin1String("urls")).toArray()) {
-            item.urls.append(url.toString());
-        }
-        // Saved by a development build before "urls": one address.
-        if (const QString url = o.value(QLatin1String("url")).toString(); item.urls.isEmpty() && !url.isEmpty()) {
-            item.urls.append(url);
-        }
-        SessionRecord &r = item.record;
-        r.id = o.value(QLatin1String("id")).toInteger();
-        r.kind = SessionKind::Work;
-        r.startedAtMs = o.value(QLatin1String("startedAtMs")).toInteger();
-        r.endedAtMs = o.value(QLatin1String("endedAtMs")).toInteger();
-        r.durationSec = o.value(QLatin1String("durationSec")).toInt();
-        r.plannedSec = o.value(QLatin1String("plannedSec")).toInt();
-        r.completed = true;
-        r.presetUuid = o.value(QLatin1String("presetUuid")).toString();
-        r.presetName = o.value(QLatin1String("presetName")).toString();
-        r.category = o.value(QLatin1String("category")).toString();
-        r.note = o.value(QLatin1String("note")).toString();
-        if (!item.uid.isEmpty() && !item.account.isEmpty() && m_sent.size() < kMaxSent) {
-            m_sent.append(item);
-        }
-    }
-    const QJsonArray leftovers =
-        QJsonDocument::fromJson(m_config->value(settingsKey(group, kQueueLeftoverTests)).toString().toUtf8()).array();
+    };
+    load(kQueuePending, m_queue, kMaxQueue);
+    load(kQueueSent, m_sent, kMaxSent);
+    const QJsonArray leftovers = readArray(*m_config, kQueueLeftoverTests);
     for (const QJsonValue &value : leftovers) {
         const QJsonObject o = value.toObject();
         m_leftoverTests.append({o.value(QLatin1String("uid")).toString(), o.value(QLatin1String("account")).toString(),
@@ -803,65 +816,22 @@ void CalendarSync::loadQueue()
 
 void CalendarSync::saveQueue()
 {
-    QJsonArray pending;
-    for (const Pending &item : std::as_const(m_queue)) {
-        const SessionRecord &r = item.record;
-        pending.append(QJsonObject{
-            {QStringLiteral("uid"), item.uid},
-            {QStringLiteral("account"), item.account},
-            {QStringLiteral("urls"), QJsonArray::fromStringList(item.urls)},
-            {QStringLiteral("id"), r.id},
-            {QStringLiteral("startedAtMs"), r.startedAtMs},
-            {QStringLiteral("endedAtMs"), r.endedAtMs},
-            {QStringLiteral("durationSec"), r.durationSec},
-            {QStringLiteral("plannedSec"), r.plannedSec},
-            {QStringLiteral("presetUuid"), r.presetUuid},
-            {QStringLiteral("presetName"), r.presetName},
-            {QStringLiteral("category"), r.category},
-            {QStringLiteral("note"), r.note},
-        });
-    }
-    QJsonArray sent;
-    for (const Pending &item : std::as_const(m_sent)) {
-        const SessionRecord &r = item.record;
-        sent.append(QJsonObject{
-            {QStringLiteral("uid"), item.uid},
-            {QStringLiteral("account"), item.account},
-            {QStringLiteral("urls"), QJsonArray::fromStringList(item.urls)},
-            {QStringLiteral("id"), r.id},
-            {QStringLiteral("startedAtMs"), r.startedAtMs},
-            {QStringLiteral("endedAtMs"), r.endedAtMs},
-            {QStringLiteral("durationSec"), r.durationSec},
-            {QStringLiteral("plannedSec"), r.plannedSec},
-            {QStringLiteral("presetUuid"), r.presetUuid},
-            {QStringLiteral("presetName"), r.presetName},
-            {QStringLiteral("category"), r.category},
-            {QStringLiteral("note"), r.note},
-        });
-    }
+    const auto save = [this](const char *key, const QList<Pending> &list) {
+        QJsonArray array;
+        for (const Pending &item : list) {
+            array.append(item.toJson());
+        }
+        writeArray(*m_config, key, array);
+    };
+    save(kQueuePending, m_queue);
+    save(kQueueSent, m_sent);
     QJsonArray leftovers;
     for (const auto &leftover : std::as_const(m_leftoverTests)) {
         leftovers.append(QJsonObject{{QStringLiteral("uid"), leftover.uid},
                                      {QStringLiteral("account"), leftover.account},
                                      {QStringLiteral("url"), leftover.url}});
     }
-    const QString group = QLatin1String(kQueueGroup);
-    if (pending.isEmpty()) {
-        m_config->remove(settingsKey(group, kQueuePending));
-    } else {
-        m_config->setValue(settingsKey(group, kQueuePending), QString::fromUtf8(QJsonDocument(pending).toJson(QJsonDocument::Compact)));
-    }
-    if (sent.isEmpty()) {
-        m_config->remove(settingsKey(group, kQueueSent));
-    } else {
-        m_config->setValue(settingsKey(group, kQueueSent), QString::fromUtf8(QJsonDocument(sent).toJson(QJsonDocument::Compact)));
-    }
-    if (leftovers.isEmpty()) {
-        m_config->remove(settingsKey(group, kQueueLeftoverTests));
-    } else {
-        m_config->setValue(settingsKey(group, kQueueLeftoverTests),
-                           QString::fromUtf8(QJsonDocument(leftovers).toJson(QJsonDocument::Compact)));
-    }
+    writeArray(*m_config, kQueueLeftoverTests, leftovers);
     Settings::sync(*m_config);
 }
 
@@ -1854,6 +1824,7 @@ void CalendarSync::testConnection()
                                   describeFailure(del)));
             }
             setStatus(Ready, i18n("Connection test succeeded"));
+            Q_EMIT connectionTestSucceeded();
             trySend();
         });
     });
@@ -1920,25 +1891,9 @@ void CalendarSync::discover(std::function<void(bool)> done)
                     }
                     listCalendars(home.isEmpty() ? url : home, stale, done);
                 },
-                [url, stale, done, failed, this](const Result &r) {
-                    // A 403 to the principal is, as one to the root, the server keeping it from
-                    // this account, not a refused login.
-                    if (r.http == 403 && !stale()) {
-                        listCalendars(url, stale, done);
-                        return;
-                    }
-                    failed(r);
-                });
+                failed);
         },
-        [url, stale, done, failed, this](const Result &r) {
-            // A 403 to the root is the server keeping it from this account (an ACL, a proxy
-            // rule), not a refused login: the login name's calendars may still be readable.
-            if (r.http == 403 && !stale()) {
-                listCalendars(url, stale, done);
-                return;
-            }
-            failed(r);
-        });
+        failed);
 }
 
 void CalendarSync::findHref(const QUrl &url, const QByteArray &property, const QString &name, std::function<void(const QUrl &)> found,
@@ -1951,8 +1906,11 @@ void CalendarSync::findHref(const QUrl &url, const QByteArray &property, const Q
             [url, name, found, failed](const Result &r) {
                 if (r.http == 207) {
                     found(hrefInProperty(r.body, name, url));
-                } else if (r.http == 404 || r.http == 405 || r.http == 501) {
-                    found(QUrl()); // not a place or a request this server knows
+                } else if (r.http == 403 || r.http == 404 || r.http == 405 || r.http == 501) {
+                    // Not a place or a request this server knows, or (403) one it keeps from this
+                    // account (an ACL, a proxy rule): not a refused login, so the login name's
+                    // calendars may still be readable.
+                    found(QUrl());
                 } else {
                     failed(r); // refused, unreachable, broken: the fallback would fare no better
                 }

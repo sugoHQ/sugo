@@ -210,6 +210,11 @@ bool TrayController::windowShown() const
     return m_window && m_window->isVisible() && !(m_window->windowStates() & Qt::WindowMinimized);
 }
 
+QString TrayController::windowActionText() const
+{
+    return windowShown() ? i18n("Hide Window") : i18n("Show Window");
+}
+
 void TrayController::toggleWindow()
 {
     if (windowShown()) {
@@ -238,29 +243,24 @@ void TrayController::createItem()
     m_statusAction->setEnabled(false);
     menu->addSeparator();
     // Start/Pause, Stop, Skip and the timers: the same entries as the macOS Dock menu.
-    m_timerActions = std::make_unique<TimerMenuActions>(m_engine, m_presets);
-    m_timerActions->addControls(menu);
+    m_timerActions = std::make_unique<TimerMenuActions>(m_engine, m_presets, menu);
     connect(m_timerActions.get(), &TimerMenuActions::endPhaseRequested, this, &TrayController::endPhaseRequested);
     menu->addSeparator();
-    m_timerActions->addTimerMenu(menu);
-    menu->addSeparator();
-    m_statsAction = menu->addAction(QIcon::fromTheme(QStringLiteral("office-chart-bar")), QString(), this, [this]() {
+    menu->addAction(QIcon::fromTheme(QStringLiteral("office-chart-bar")), i18n("Statistics"), this, [this]() {
         Q_EMIT openPageRequested(QStringLiteral("stats"));
     });
-    m_settingsAction = menu->addAction(QIcon::fromTheme(QStringLiteral("configure")), QString(), this, [this]() {
+    menu->addAction(QIcon::fromTheme(QStringLiteral("configure")), i18n("Settings"), this, [this]() {
         Q_EMIT openPageRequested(QStringLiteral("settings"));
     });
     menu->addSeparator();
-    m_windowAction = menu->addAction(QString(), this, &TrayController::toggleWindow);
-    m_quitAction = menu->addAction(QIcon::fromTheme(QStringLiteral("application-exit")), QString(), this,
-                                   &TrayController::quitRequested);
+    m_windowAction = menu->addAction(windowActionText(), this, &TrayController::toggleWindow);
+    menu->addAction(QIcon::fromTheme(QStringLiteral("application-exit")), i18n("Quit"), this,
+                    &TrayController::quitRequested);
     // The clock in the status line is refreshed only when the menu opens, never on a tick.
     connect(menu, &QMenu::aboutToShow, this, [this]() {
         updateStatusLine();
         m_timerActions->rebuildTimerMenu();
-        if (m_windowAction) {
-            m_windowAction->setText(windowShown() ? i18n("Hide Window") : i18n("Show Window"));
-        }
+        m_windowAction->setText(windowActionText());
     });
     m_item->setContextMenu(menu);
 #ifndef Q_OS_MACOS
@@ -273,7 +273,11 @@ void TrayController::createItem()
     });
 #endif
 
-    updateTexts();
+    // What was last sent went to the previous icon, if any: this one gets everything.
+    m_iconKey.clear();
+    m_toolTip.clear();
+    m_menuKey.clear();
+    refresh();
     m_item->show();
 #ifdef Q_OS_MACOS
     // Qt 6.10 throws inside the menu's opening on macOS 27 (see the function).
@@ -289,38 +293,12 @@ void TrayController::destroyItem()
     m_menu.reset(); // also deletes the actions
 }
 
-void TrayController::updateTexts()
-{
-    if (!m_item) {
-        return;
-    }
-    if (m_statsAction) {
-        m_statsAction->setText(i18n("Statistics"));
-    }
-    if (m_settingsAction) {
-        m_settingsAction->setText(i18n("Settings"));
-    }
-    if (m_quitAction) {
-        m_quitAction->setText(i18n("Quit"));
-    }
-    if (m_windowAction) {
-        m_windowAction->setText(windowShown() ? i18n("Hide Window") : i18n("Show Window"));
-    }
-    m_iconKey.clear();
-    m_toolTip.clear();
-    m_menuKey.clear();
-    m_timerActions->updateTexts();
-    refresh();
-}
-
 void TrayController::updateStatusLine()
 {
-    if (m_statusAction) {
-        const QString text = menuText(menuStatusLine(m_engine->state(), m_engine->phase(), m_engine->remainingSeconds(),
-                                                     m_presets->currentPreset().name));
-        if (m_statusAction->text() != text) {
-            m_statusAction->setText(text);
-        }
+    const QString text = menuText(menuStatusLine(m_engine->state(), m_engine->phase(), m_engine->remainingSeconds(),
+                                                 m_presets->currentPreset().name));
+    if (m_statusAction->text() != text) {
+        m_statusAction->setText(text);
     }
 }
 
@@ -332,14 +310,14 @@ void TrayController::refresh()
 
     const TrayStatus status = describeTray(m_engine->state(), m_engine->phase(), m_engine->remainingSeconds(),
                                            m_presets->currentPreset().name);
-    const int badgeStyle = m_settings ? m_settings->trayBadgeStyle() : 0;
+    const int badgeStyle = m_settings->trayBadgeStyle();
     const bool isWork = m_engine->phase() == TimerEngine::Phase::Work;
     const bool isPaused = m_engine->isPaused();
     // The ring is drawn in 1/16 degree steps; 1/200 of a turn is finer than any tray size shows.
     const int progressStep = status.badgeMinutes >= 0 ? qRound(m_engine->progress() * 200.0) : 0;
 
     // Repainting and sending pixmaps over D-Bus is costly: do it only when the picture changes.
-    const QString accent = m_settings ? m_settings->accentColor() : QString();
+    const QString accent = m_settings->accentColor();
     const QString iconKey = QStringLiteral("%1/%2/%3/%4/%5/%6")
                                 .arg(status.badgeMinutes)
                                 .arg(badgeStyle)
@@ -349,17 +327,15 @@ void TrayController::refresh()
                                 .arg(accent);
     if (iconKey != m_iconKey) {
         m_iconKey = iconKey;
-        m_badgeMinutes = status.badgeMinutes;
         // The phase colour, from the same shades the interface (TrayBadge.qml) reads; yellow
         // while paused, so a paused timer does not look like a running one.
         const QColor primary = isPaused ? TrayIconStyle::pausedBadgeColor(accent)
                                : isWork ? TrayIconStyle::workBadgeColor(accent)
                                         : TrayIconStyle::breakBadgeColor(accent);
-        const QIcon icon = trayIcon(m_badgeMinutes, badgeStyle, progressStep / 200.0, isPaused,
-                                    primary);
+        const QIcon icon = trayIcon(status.badgeMinutes, badgeStyle, progressStep / 200.0, isPaused, primary);
         m_item->setIcon(icon);
     }
-    const QString toolTip = status.toolTipText.isEmpty() ? status.toolTipTitle : status.toolTipTitle + QLatin1Char('\n') + status.toolTipText;
+    const QString toolTip = status.toolTipTitle + QLatin1Char('\n') + status.toolTipText;
     if (toolTip != m_toolTip) {
         m_toolTip = toolTip;
         m_item->setToolTip(toolTip);

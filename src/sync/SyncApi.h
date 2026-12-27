@@ -191,6 +191,8 @@ private:
         int timeoutMs = 0; ///< 0: the usual transfer timeout.
     };
 
+    /// A request with `json` as its body; without a body (not `{}`) when `json` is empty.
+    static Request makeRequest(const QByteArray &verb, const QString &path, const QJsonObject &json = {});
     void call(const Request &request, Callback done);
     void callAuthorized(const Request &request, bool retried, Callback done);
     void send(const Request &request, const QString &accessToken, Callback done);

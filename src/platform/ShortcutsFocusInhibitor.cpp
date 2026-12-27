@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ShortcutsFocusInhibitor.h"
 
+#include "ToolProcess.h"
+
 #include <QFileInfo>
 #include <QLoggingCategory>
-#include <QProcess>
 #include <QRegularExpression>
 #include <QTimer>
 
 #include <algorithm>
-#include <memory>
 
 Q_LOGGING_CATEGORY(lcShortcutsInhibitor, "sugo.platform.inhibitor.shortcuts")
+
+namespace
+{
+QString errorText(const ToolResult &result)
+{
+    return result.standardError.isEmpty() ? result.failure : result.standardError;
+}
+} // namespace
 
 ShortcutsFocusInhibitor::ShortcutsFocusInhibitor(const QString &program, QObject *parent)
     : NotificationInhibitor(parent)
@@ -97,12 +105,12 @@ void ShortcutsFocusInhibitor::refreshShortcutList()
         return;
     }
     m_listing = true;
-    runProgram({QStringLiteral("list")}, m_listTimeoutMs, [this](bool ok, bool, const QByteArray &output, const QString &error) {
+    runTool(this, m_program, {QStringLiteral("list")}, m_listTimeoutMs, [this](const ToolResult &result) {
         QStringList list;
-        if (ok) {
-            list = parseShortcutList(output);
+        if (result.ok) {
+            list = parseShortcutList(result.output);
         } else {
-            qCWarning(lcShortcutsInhibitor) << "Cannot list the shortcuts:" << error;
+            qCWarning(lcShortcutsInhibitor) << "Cannot list the shortcuts:" << errorText(result);
         }
         const bool needIdentifiers = std::any_of(list.cbegin(), list.cend(), [](const QString &name) {
             return name.startsWith(QLatin1Char('-'));
@@ -112,18 +120,18 @@ void ShortcutsFocusInhibitor::refreshShortcutList()
             return;
         }
         // Only these need them: the plain list works with every version of the tool.
-        runProgram({QStringLiteral("list"), QStringLiteral("--show-identifiers")}, m_listTimeoutMs,
-                   [this, list](bool ok, bool, const QByteArray &output, const QString &error) {
-                       QHash<QString, QString> identifiers;
-                       if (ok) {
-                           identifiers = parseShortcutIdentifiers(output);
-                       } else {
-                           qCWarning(lcShortcutsInhibitor)
-                               << "Cannot read the identifiers of the shortcuts; those whose name starts with \"-\" cannot run:"
-                               << error;
-                       }
-                       finishListing(list, identifiers);
-                   });
+        runTool(this, m_program, {QStringLiteral("list"), QStringLiteral("--show-identifiers")}, m_listTimeoutMs,
+                [this, list](const ToolResult &result) {
+                    QHash<QString, QString> identifiers;
+                    if (result.ok) {
+                        identifiers = parseShortcutIdentifiers(result.output);
+                    } else {
+                        qCWarning(lcShortcutsInhibitor)
+                            << "Cannot read the identifiers of the shortcuts; those whose name starts with \"-\" cannot run:"
+                            << errorText(result);
+                    }
+                    finishListing(list, identifiers);
+                });
     });
 }
 
@@ -185,48 +193,48 @@ void ShortcutsFocusInhibitor::sync()
         // release must still run the "off" that goes with this "on".
         m_releaseShortcut = runArgument(m_offShortcut, m_identifiers);
         report();
-        runProgram({QStringLiteral("run"), runArgument(m_onShortcut, m_identifiers)}, m_runTimeoutMs,
-                   [this](bool ok, bool timedOut, const QByteArray &, const QString &error) {
-                       m_busy = false;
-                       if (!ok) {
-                           qCWarning(lcShortcutsInhibitor) << "Cannot turn the Focus on:" << error;
-                           // No retry loop: the next inhibit() or a new list of shortcuts tries again.
-                           m_onFailed = !timedOut;
-                       }
-                       // A run that timed out may still have turned it on.
-                       m_on = ok || timedOut;
-                       report();
-                       if (timedOut) {
-                           // Shortcuts may still be running it: an "off" at once could come first.
-                           pauseThenSync();
-                       } else {
-                           sync(); // release() may have been called meanwhile
-                       }
-                   });
+        runTool(this, m_program, {QStringLiteral("run"), runArgument(m_onShortcut, m_identifiers)}, m_runTimeoutMs,
+                [this](const ToolResult &result) {
+                    m_busy = false;
+                    if (!result.ok) {
+                        qCWarning(lcShortcutsInhibitor) << "Cannot turn the Focus on:" << errorText(result);
+                        // No retry loop: the next inhibit() or a new list of shortcuts tries again.
+                        m_onFailed = !result.timedOut;
+                    }
+                    // A run that timed out may still have turned it on.
+                    m_on = result.ok || result.timedOut;
+                    report();
+                    if (result.timedOut) {
+                        // Shortcuts may still be running it: an "off" at once could come first.
+                        pauseThenSync();
+                    } else {
+                        sync(); // release() may have been called meanwhile
+                    }
+                });
     } else if (!m_wanted && m_on) {
         m_busy = true;
         report();
-        runProgram({QStringLiteral("run"), m_releaseShortcut}, m_runTimeoutMs,
-                   [this](bool ok, bool timedOut, const QByteArray &, const QString &error) {
-                       m_busy = false;
-                       if (timedOut && !m_offRetried) {
-                           // Unknown outcome (a permission prompt, a hang): the Focus may still be
-                           // on. Try once more after a pause, still counted as on until then.
-                           qCWarning(lcShortcutsInhibitor) << "Cannot turn the Focus off:" << error << "- trying again";
-                           m_offRetried = true;
-                           pauseThenSync();
-                           return;
-                       }
-                       if (!ok) {
-                           // No more tries: a shortcut that fails now will fail again, and quitting
-                           // must not wait for it. The user can still turn the Focus off.
-                           qCWarning(lcShortcutsInhibitor) << "Cannot turn the Focus off:" << error;
-                       }
-                       m_on = false;
-                       m_offRetried = false;
-                       report();
-                       sync(); // inhibit() may have been called meanwhile
-                   });
+        runTool(this, m_program, {QStringLiteral("run"), m_releaseShortcut}, m_runTimeoutMs,
+                [this](const ToolResult &result) {
+                    m_busy = false;
+                    if (result.timedOut && !m_offRetried) {
+                        // Unknown outcome (a permission prompt, a hang): the Focus may still be
+                        // on. Try once more after a pause, still counted as on until then.
+                        qCWarning(lcShortcutsInhibitor) << "Cannot turn the Focus off:" << errorText(result) << "- trying again";
+                        m_offRetried = true;
+                        pauseThenSync();
+                        return;
+                    }
+                    if (!result.ok) {
+                        // No more tries: a shortcut that fails now will fail again, and quitting
+                        // must not wait for it. The user can still turn the Focus off.
+                        qCWarning(lcShortcutsInhibitor) << "Cannot turn the Focus off:" << errorText(result);
+                    }
+                    m_on = false;
+                    m_offRetried = false;
+                    report();
+                    sync(); // inhibit() may have been called meanwhile
+                });
     }
 }
 
@@ -238,57 +246,6 @@ void ShortcutsFocusInhibitor::pauseThenSync()
         m_pausing = false;
         sync();
     });
-}
-
-void ShortcutsFocusInhibitor::runProgram(const QStringList &arguments, int timeoutMs, Done done)
-{
-    auto *process = new QProcess(this);
-    auto *timer = new QTimer(process);
-    timer->setSingleShot(true);
-    // finished, errorOccurred and the timeout may each fire; only the first one counts.
-    auto handled = std::make_shared<bool>(false);
-    const auto finish = [this, process, timer, handled, done = std::move(done)](bool ok, bool timedOut, const QString &error) {
-        if (*handled) {
-            return;
-        }
-        *handled = true;
-        timer->stop();
-        disconnect(process, nullptr, this, nullptr);
-        const QByteArray output = process->readAllStandardOutput();
-        if (process->state() == QProcess::NotRunning) {
-            process->deleteLater();
-        } else {
-            // Killed after a timeout: gone once the system has reaped it.
-            connect(process, &QProcess::finished, process, &QObject::deleteLater);
-        }
-        done(ok, timedOut, output, error);
-    };
-
-    connect(process, &QProcess::finished, this, [process, finish](int exitCode, QProcess::ExitStatus status) {
-        if (status == QProcess::NormalExit && exitCode == 0) {
-            finish(true, false, {});
-            return;
-        }
-        QString error = QString::fromUtf8(process->readAllStandardError()).trimmed();
-        if (error.isEmpty()) {
-            error = status == QProcess::NormalExit ? QStringLiteral("exit code %1").arg(exitCode) : QStringLiteral("crashed");
-        }
-        finish(false, false, error);
-    });
-    connect(process, &QProcess::errorOccurred, this, [process, finish](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) {
-            finish(false, false, process->errorString());
-        }
-    });
-    connect(timer, &QTimer::timeout, this, [process, finish, timeoutMs]() {
-        process->kill();
-        finish(false, true, QStringLiteral("no answer within %1 ms").arg(timeoutMs));
-    });
-
-    process->setProcessChannelMode(QProcess::SeparateChannels);
-    process->setStandardInputFile(QProcess::nullDevice());
-    timer->start(timeoutMs);
-    process->start(m_program, arguments);
 }
 
 void ShortcutsFocusInhibitor::report()

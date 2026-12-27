@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QDir>
 #include <QFile>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTest>
 
@@ -137,6 +138,40 @@ private Q_SLOTS:
         if (program == QStringLiteral("shortcuts")) {
             QVERIFY(tools->calls(QStringLiteral("open")).isEmpty());
         }
+    }
+
+    void theMessageSaysWhatTheToolPrinted_data()
+    {
+        QTest::addColumn<QByteArray>("commands");
+        QTest::addColumn<QString>("error");
+        // `shortcuts` prints its errors on either channel.
+        QTest::newRow("standard error") << QByteArray("echo ' on stderr ' >&2; exit 1") << QStringLiteral("on stderr");
+        QTest::newRow("standard output") << QByteArray("echo ' on stdout '; exit 1") << QStringLiteral("on stdout");
+        QTest::newRow("both") << QByteArray("echo on stdout; echo on stderr >&2; exit 1") << QStringLiteral("on stderr\non stdout");
+        QTest::newRow("nothing") << QByteArray("exit 3") << QStringLiteral("exit code 3");
+        QTest::newRow("crash") << QByteArray("kill -9 $$") << QStringLiteral("crashed");
+    }
+
+    void theMessageSaysWhatTheToolPrinted()
+    {
+        QFETCH(QByteArray, commands);
+        QFETCH(QString, error);
+        tools->setCommands(QStringLiteral("shortcuts"), commands);
+        const auto [ok, message] = installAndWait();
+        QVERIFY(!ok);
+        QCOMPARE(message, QStringLiteral("shortcuts list: ") + error);
+    }
+
+    void destroyedWhileAToolRunsReportsNothing()
+    {
+        tools->setHangs(QStringLiteral("shortcuts"));
+        QSignalSpy finished(installer.get(), &ShortcutsFocusInstaller::finished);
+        QVERIFY(installer->install());
+        QTRY_COMPARE_WITH_TIMEOUT(tools->calls().size(), 1, 5000);
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("Cannot install")));
+        installer.reset(); // kills the tool, whose end must not reach the installer any more
+        QTest::qWait(100);
+        QCOMPARE(finished.count(), 0);
     }
 
     void aMissingToolFails()

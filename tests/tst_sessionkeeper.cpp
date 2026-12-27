@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -166,6 +168,43 @@ private Q_SLOTS:
         QCOMPARE(engine->completedCycles(), 1);
     }
 
+    void aShortBreakClosingTheSetComesBackAsSuch_data()
+    {
+        QTest::addColumn<bool>("longBreakAdded");
+        QTest::newRow("timer unchanged") << false;
+        QTest::newRow("long break added meanwhile") << true;
+    }
+
+    void aShortBreakClosingTheSetComesBackAsSuch()
+    {
+        QFETCH(bool, longBreakAdded);
+        // Two rounds and no long break: the second short break closes the set.
+        presets->setCurrentUuid(presets->create({{QStringLiteral("name"), QStringLiteral("Two rounds")},
+                                                 {QStringLiteral("cyclesBeforeLong"), 2},
+                                                 {QStringLiteral("longBreakSeconds"), 0}}));
+        engine->start();
+        elapse(25 * 60);
+        engine->skip(); // the waiting short break
+        engine->start();
+        elapse(25 * 60);
+        engine->start(); // the closing short break
+        elapse(60);
+        if (longBreakAdded) {
+            presets->update(presets->currentUuid(), {{QStringLiteral("longBreakSeconds"), 15 * 60}});
+            QCOMPARE(engine->longBreakSeconds(), 15 * 60);
+        }
+        QVERIFY(keeper->keepForQuit());
+
+        startRun();
+        QVERIFY(keeper->restore());
+        QCOMPARE(engine->phase(), Phase::ShortBreak);
+        QCOMPARE(engine->completedCycles(), 2);
+        engine->resume();
+        elapse(4 * 60);
+        QCOMPARE(engine->phase(), Phase::Work);
+        QCOMPARE(engine->completedCycles(), 0);
+    }
+
     void theTimerItRanWithIsChosenAgain()
     {
         const QString deep = presets->create({{QStringLiteral("name"), QStringLiteral("Deep work")},
@@ -246,6 +285,45 @@ private Q_SLOTS:
         QCOMPARE(r.at(0).durationSec, 10 * 60);
         QCOMPARE(r.at(0).endedAtMs, clock.base().addSecs(10 * 60).toMSecsSinceEpoch());
         QVERIFY(!QFile::exists(path()));
+    }
+
+    void everyPhaseIsKeptAndRecordedAsItself_data()
+    {
+        QTest::addColumn<int>("cyclesBeforeLong"); // 0: the work phase itself
+        QTest::addColumn<QString>("word");
+        QTest::addColumn<SessionKind>("kind");
+        QTest::newRow("work") << 0 << QStringLiteral("work") << SessionKind::Work;
+        QTest::newRow("short break") << 4 << QStringLiteral("short_break") << SessionKind::ShortBreak;
+        QTest::newRow("long break") << 1 << QStringLiteral("long_break") << SessionKind::LongBreak;
+    }
+
+    void everyPhaseIsKeptAndRecordedAsItself()
+    {
+        QFETCH(int, cyclesBeforeLong);
+        QFETCH(QString, word);
+        QFETCH(SessionKind, kind);
+        if (cyclesBeforeLong > 0) {
+            engine->setCyclesBeforeLong(cyclesBeforeLong);
+            engine->start();
+            elapse(25 * 60);
+        }
+        engine->start();
+        elapse(60);
+        QVERIFY(keeper->keepForQuit());
+
+        // The word in the file is what other versions of Sugo read.
+        QFile file(path());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(file.readAll()).object().value(QStringLiteral("phase")).toString(), word);
+        file.close();
+
+        clock.advanceMs(SessionKeeper::kMaxAgeMs + 1000);
+        startRun();
+        QVERIFY(!keeper->restore());
+        QList<SessionRecord> interrupted = all();
+        interrupted.removeIf([](const SessionRecord &r) { return r.completed; });
+        QCOMPARE(interrupted.size(), 1);
+        QCOMPARE(interrupted.at(0).kind, kind);
     }
 
     void aSessionWhoseTimerIsGoneIsRecordedAsInterrupted()

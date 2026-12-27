@@ -6,8 +6,6 @@
 #include <QString>
 #include <QStringList>
 
-#include <functional>
-
 /**
  * Installs the two shortcuts ShortcutsFocusInhibitor runs, "Sugo Focus On" and "Sugo Focus Off",
  * so the user does not have to build them by hand in the Shortcuts app.
@@ -82,11 +80,8 @@ Q_SIGNALS:
     void finished(bool ok, const QString &message);
 
 private:
-    using Done = std::function<void(bool ok, const QByteArray &output, const QString &error)>;
-
     void installNext();
     void poll();
-    void runProgram(const QString &program, const QStringList &arguments, Done done);
     void setState(State state);
     void fail(const QString &message);
     QString filePath(const QString &name) const;

@@ -22,6 +22,7 @@
 
 #include "SessionRepository.h"
 
+class QJsonObject;
 class QNetworkAccessManager;
 class SecretStore;
 class QNetworkReply;
@@ -181,6 +182,9 @@ Q_SIGNALS:
     /// An address typed in (setServerUrl, setCalendarUrl) was refused and nothing was stored:
     /// `message` says why, so the view can keep what was typed and explain it.
     void inputRejected(const QString &message);
+    /// testConnection() succeeded for the account set up now. A test dropped because the account
+    /// changed meanwhile does not say so, although status() may go back to Ready.
+    void connectionTestSucceeded();
     /// Sending a session's event failed, by kind: "network" (no answer), "auth" (401), "refused"
     /// (403), "not_found" (404, 409), "rate_limited" (408, 423, 429), "rejected_event" (another
     /// 4xx: the event was skipped) or "server". For the anonymous usage statistics.
@@ -200,6 +204,10 @@ private:
         /// Every place it was put or tried, oldest first (saved before each request goes): a
         /// calendar chosen later is another place, and an answer lost may hide that it got there.
         QStringList urls;
+
+        /// As the settings file keeps it. Installed versions have saved queues: the keys never change.
+        QJsonObject toJson() const;
+        static Pending fromJson(const QJsonObject &o);
     };
     /// An event Sugo put on the server that must go: a connection test's, or a deleted session's.
     struct LeftoverTest {
@@ -261,7 +269,8 @@ private:
     void discover(std::function<void(bool)> done);
     /// PROPFIND (depth 0) of one property whose value is an href, e.g. the user's principal.
     /// `found` gets the address, or an empty one if the server does not give it (no such
-    /// property, 404, 405, 501); `failed` gets any other answer (a refused login, no connection).
+    /// property, 403, 404, 405, 501); `failed` gets any other answer (a refused login, no
+    /// connection): the lookup stops there.
     void findHref(const QUrl &url, const QByteArray &property, const QString &name, std::function<void(const QUrl &)> found,
                   std::function<void(const Result &)> failed);
     /// The calendars in the collection `url`; `stale` says the account changed meanwhile.

@@ -11,7 +11,6 @@
 #include <QPointer>
 #include <QSignalSpy>
 #include <QStandardPaths>
-#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
@@ -23,6 +22,7 @@
 
 #include "CalendarSync.h"
 #include "FakeSecretStore.h"
+#include "HttpTestServer.h"
 #include "RedirectServer.h"
 #include "SecretStore.h"
 #include "Settings.h"
@@ -108,34 +108,14 @@ QByteArray multistatus(const QString &prefix)
 }
 } // namespace
 
-class FakeServer : public QObject
+class FakeServer : public HttpTestServer
 {
 public:
-    struct Request {
-        QByteArray method;
-        QByteArray path;
-        QByteArray body;
-        QHash<QByteArray, QByteArray> headers;
+    struct Request : HttpTestServer::Request {
         qint64 at = 0;
     };
 
-    FakeServer()
-    {
-        m_clock.start();
-        const bool ok = m_server.listen(QHostAddress::LocalHost, 0);
-        Q_ASSERT(ok);
-        Q_UNUSED(ok);
-        connect(&m_server, &QTcpServer::newConnection, this, &FakeServer::onConnection);
-    }
-
-    ~FakeServer() override
-    {
-        for (QTcpSocket *s : m_buffers.keys()) {
-            QObject::disconnect(s, nullptr, this, nullptr);
-        }
-    }
-
-    QString base() const { return QStringLiteral("http://127.0.0.1:%1").arg(m_server.serverPort()); }
+    FakeServer() { m_clock.start(); }
 
     int count(const QByteArray &method, const QByteArray &prefix = QByteArray()) const
     {
@@ -195,67 +175,28 @@ public:
     }
 
 private:
-    void onConnection()
+    void handle(QTcpSocket *s, const HttpTestServer::Request &request) override
     {
-        while (QTcpSocket *s = m_server.nextPendingConnection()) {
-            m_buffers[s];
-            connect(s, &QTcpSocket::readyRead, this, [this, s]() { process(s); });
-            connect(s, &QTcpSocket::disconnected, this, [this, s]() {
-                m_buffers.remove(s);
-                s->deleteLater();
-            });
+        const Request req{request, m_clock.elapsed()};
+        requests.append(req);
+        if (onRequest) {
+            onRequest(req);
         }
-    }
-
-    void process(QTcpSocket *s)
-    {
-        QByteArray &buf = m_buffers[s];
-        buf += s->readAll();
-        while (true) {
-            const int idx = buf.indexOf("\r\n\r\n");
-            if (idx < 0) {
-                return;
-            }
-            const QList<QByteArray> lines = buf.left(idx).split('\n');
-            Request req;
-            const QList<QByteArray> first = lines.first().trimmed().split(' ');
-            req.method = first.value(0);
-            req.path = first.value(1);
-            for (int i = 1; i < lines.size(); ++i) {
-                const int colon = lines.at(i).indexOf(':');
-                if (colon > 0) {
-                    req.headers.insert(lines.at(i).left(colon).trimmed().toLower(), lines.at(i).mid(colon + 1).trimmed());
-                }
-            }
-            const int len = req.headers.value("content-length").toInt();
-            if (buf.size() < idx + 4 + len) {
-                return;
-            }
-            req.body = buf.mid(idx + 4, len);
-            buf.remove(0, idx + 4 + len);
-            req.at = m_clock.elapsed();
-            requests.append(req);
-            if (onRequest) {
-                onRequest(req);
-            }
-            if (hold && hold(req)) {
-                m_held.append({QPointer<QTcpSocket>(s), req});
-                continue;
-            }
-            respond(s, req);
+        if (hold && hold(req)) {
+            m_held.append({QPointer<QTcpSocket>(s), req});
+            return;
         }
+        respond(s, req);
     }
 
     void reply(QTcpSocket *s, int status, const QByteArray &body = QByteArray(), const QByteArray &type = "application/json",
                const QByteArray &retryAfter = QByteArray())
     {
-        QByteArray out = "HTTP/1.1 " + QByteArray::number(status) + " X\r\nContent-Type: " + type + "\r\n";
+        Headers headers{{"Content-Type", type}};
         if (!retryAfter.isEmpty()) {
-            out += "Retry-After: " + retryAfter + "\r\n";
+            headers.append({"Retry-After", retryAfter});
         }
-        out += "Content-Length: " + QByteArray::number(body.size()) + "\r\nConnection: keep-alive\r\n\r\n" + body;
-        s->write(out);
-        s->flush();
+        send(s, status, headers, body);
     }
 
     void respond(QTcpSocket *s, const Request &req)
@@ -344,8 +285,6 @@ private:
 
     QByteArray user() const { return (userId.isEmpty() ? loginName : userId).toUtf8(); }
 
-    QTcpServer m_server;
-    QHash<QTcpSocket *, QByteArray> m_buffers;
     QList<std::pair<QPointer<QTcpSocket>, Request>> m_held;
     QElapsedTimer m_clock;
 };
@@ -1512,6 +1451,63 @@ private Q_SLOTS:
         checkNoSecrets();
     }
 
+    void onlyATestOfTheAccountInUseSucceeds_data()
+    {
+        QTest::addColumn<QString>("change");
+        QTest::addColumn<QByteArray>("during"); // the request of the test on its way meanwhile
+        QTest::addColumn<bool>("succeeds");
+        for (const char *during : {"PUT", "DELETE"}) {
+            for (const char *change : {"nothing", "password", "username", "calendar server", "nextcloud server", "provider", "disconnect", "disable"}) {
+                QTest::addRow("%s during %s", change, during) << QString::fromLatin1(change) << QByteArray(during) << (qstrcmp(change, "nothing") == 0);
+            }
+        }
+    }
+    void onlyATestOfTheAccountInUseSucceeds()
+    {
+        QFETCH(QString, change);
+        QFETCH(QByteArray, during);
+        QFETCH(bool, succeeds);
+        configureCustom();
+        // The same server under another name: another server, as far as the account goes.
+        const QString elsewhere = m_server->base().replace(QStringLiteral("127.0.0.1"), QStringLiteral("localhost"));
+        if (change == QLatin1String("nextcloud server")) {
+            m_sync->setProvider(QStringLiteral("nextcloud"));
+            m_sync->setServerUrl(m_server->base());
+            m_sync->setUsername(QStringLiteral("alice"));
+            m_sync->setPassword(kPassword);
+            m_sync->selectCalendar(m_server->base() + QStringLiteral("/cal/personal"), QStringLiteral("Personal"));
+        }
+        QSignalSpy succeeded(m_sync.get(), &CalendarSync::connectionTestSucceeded);
+        m_server->hold = [during](const FakeServer::Request &req) {
+            return req.method == during;
+        };
+        m_sync->testConnection();
+        QTRY_COMPARE(m_server->heldCount(), 1);
+        QCOMPARE(m_sync->status(), CalendarSync::Working);
+
+        if (change == QLatin1String("password")) {
+            m_sync->setPassword(QStringLiteral("another password"));
+        } else if (change == QLatin1String("username")) {
+            m_sync->setUsername(QStringLiteral("mallory"));
+        } else if (change == QLatin1String("calendar server")) {
+            m_sync->setCalendarUrl(elsewhere + QStringLiteral("/cal/personal"));
+        } else if (change == QLatin1String("nextcloud server")) {
+            m_sync->setServerUrl(elsewhere);
+        } else if (change == QLatin1String("provider")) {
+            m_sync->setProvider(QStringLiteral("nextcloud"));
+        } else if (change == QLatin1String("disconnect")) {
+            m_sync->disconnect();
+        } else if (change == QLatin1String("disable")) {
+            m_sync->setEnabled(false);
+        }
+        QCOMPARE(succeeded.count(), 0);
+        m_server->hold = nullptr;
+        m_server->releaseHeld();
+        QTRY_VERIFY(m_sync->status() != CalendarSync::Working);
+        QTest::qWait(50);
+        QCOMPARE(succeeded.count(), succeeds ? 1 : 0);
+    }
+
     void testConnection403IsTheCalendarRefusingNotTheLogin()
     {
         // A calendar shared read-only answers the test event with 403: the login is fine, so
@@ -1986,6 +1982,52 @@ private Q_SLOTS:
         QTRY_COMPARE(m_sync->status(), CalendarSync::Ready);
         QVERIFY(!m_sync->isSendingPaused());
         QVERIFY(m_sync->lastError().isEmpty());
+    }
+
+    void aForbiddenLookupForTheOldPasswordIsNotFollowedByAnother_data()
+    {
+        QTest::addColumn<QByteArray>("path");
+        QTest::addColumn<int>("requests");
+        QTest::newRow("root") << QByteArray("/remote.php/dav/") << 1;
+        QTest::newRow("principal") << QByteArray("/remote.php/dav/principals/users/alice/") << 2;
+    }
+
+    void aForbiddenLookupForTheOldPasswordIsNotFollowedByAnother()
+    {
+        // A 403 to the root or to the principal sends the lookup to the usual place of the login
+        // name's calendars, but not once the account it was for has changed.
+        QFETCH(QByteArray, path);
+        QFETCH(int, requests);
+        m_server->forbiddenPropfindPath = path;
+        m_server->hold = [path](const FakeServer::Request &req) {
+            return req.method == "PROPFIND" && req.path == path;
+        };
+        m_server->expectedAuth = basic(QStringLiteral("alice"), kPassword);
+        m_sync->setServerUrl(m_server->base());
+        m_sync->setUsername(QStringLiteral("alice"));
+        m_sync->setPassword(kPassword);
+        m_sync->refreshCalendars();
+        QTRY_COMPARE(m_server->heldCount(), 1);
+        m_sync->setPassword(QStringLiteral("rotated")); // while the 403 is on its way
+        QCOMPARE(m_sync->status(), CalendarSync::Working);
+        m_server->releaseHeld();
+        QTRY_VERIFY(m_sync->status() != CalendarSync::Working);
+        QTest::qWait(50);
+        QCOMPARE(m_server->count("PROPFIND"), requests);
+        QCOMPARE(m_sync->status(), CalendarSync::NotConfigured);
+        QVERIFY(m_sync->lastError().isEmpty());
+        QVERIFY(!m_sync->isSendingPaused());
+        QVERIFY(m_sync->calendars().isEmpty());
+
+        // The lookup given up counts as finished, once: the next one runs, and only one at a time.
+        m_server->hold = nullptr;
+        m_server->forbiddenPropfindPath.clear();
+        m_server->expectedAuth = basic(QStringLiteral("alice"), QStringLiteral("rotated"));
+        m_sync->refreshCalendars();
+        m_sync->refreshCalendars();
+        QTRY_COMPARE(m_sync->calendars().size(), 2);
+        QTest::qWait(50);
+        QCOMPARE(m_server->count("PROPFIND"), requests + 3);
     }
 
     void calendarsOfTheOldServerNeverFillTheNewOnesList()
@@ -2466,6 +2508,98 @@ private Q_SLOTS:
         m_sync.reset();
         m_sync = makeSync();
         QCOMPARE(m_sync->pendingCount(), 0);
+    }
+
+    /// The queue of an installed version must be read, and written again, exactly as it is.
+    void storedQueueKeepsItsFormat()
+    {
+        m_sync->setEnabled(true);
+        m_sync->setIncludeNote(true);
+        m_sync.reset();
+
+        // JSON written with ' for ", to be readable (moc does not understand raw strings here).
+        const auto json = [](const char *text) { return QString::fromLatin1(text).replace(QLatin1Char('\''), QLatin1Char('"')); };
+        // Of an account that is not set up here, so nothing is sent. The first id has no exact double.
+        const QString pending = json(
+            "[{'account':'caldav\\nbob\\nhttps://dav.example.net','category':'Study','durationSec':1490,'endedAtMs':1700000001500,"
+            "'id':9007199254740993,'note':'first, note','plannedSec':1500,'presetName':'Deep work','presetUuid':'uuid-1',"
+            "'startedAtMs':1700000000000,'uid':'sugo-9007199254740993-1700000000000@io.github.mineraleyt.sugo',"
+            "'urls':['https://dav.example.net/a.ics','https://dav.example.net/b.ics']}]");
+        const QString sent = json(
+            "[{'account':'caldav\\nbob\\nhttps://dav.example.net','category':'Work','durationSec':590,'endedAtMs':1700000002500,"
+            "'id':8,'note':'sent note','plannedSec':600,'presetName':'Short','presetUuid':'uuid-2',"
+            "'startedAtMs':1700000002000,'uid':'sugo-8-1700000002000@io.github.mineraleyt.sugo','urls':['https://dav.example.net/c.ics']}]");
+        // Leftovers are kept as they are, even without an account.
+        const QString leftovers = json("[{'account':'','uid':'sugo-test-1','url':'https://dav.example.net/t.ics'}]");
+        DiskGroup queue(Settings::open(configPath()), QStringLiteral("CalendarQueue"));
+        queue.writeEntry("Pending", pending);
+        queue.writeEntry("Sent", sent);
+        queue.writeEntry("LeftoverTests", leftovers);
+        queue.sync();
+
+        m_sync = makeSync();
+        QCOMPARE(m_sync->pendingCount(), 1);
+        // The changed note shows that the queue was written again, from what was read.
+        m_sync->onNoteChanged(9007199254740993, QStringLiteral("changed"));
+        QCOMPARE(queue.readEntry("Pending", QString()), QString(pending).replace(QStringLiteral("first, note"), QStringLiteral("changed")));
+        QCOMPARE(queue.readEntry("Sent", QString()), sent);
+        QCOMPARE(queue.readEntry("LeftoverTests", QString()), leftovers);
+
+        // An empty list leaves no key behind.
+        m_sync->onSessionDeleted(record(9007199254740993), false);
+        QVERIFY(!queue.hasKey("Pending"));
+        QCOMPARE(queue.readEntry("Sent", QString()), sent);
+        SessionRecord delivered = record(8);
+        delivered.startedAtMs = 1700000002000;
+        m_sync->onSessionDeleted(delivered, false);
+        QVERIFY(!queue.hasKey("Sent"));
+        QCOMPARE(queue.readEntry("LeftoverTests", QString()), leftovers);
+    }
+
+    void storedQueueIsBoundedAndSkipsUnusableEvents()
+    {
+        m_sync->setEnabled(true);
+        m_sync->setIncludeNote(true);
+        m_sync.reset();
+
+        const auto event = [](int id) {
+            return QJsonObject{{QStringLiteral("uid"), QStringLiteral("uid-%1").arg(id)},
+                               {QStringLiteral("account"), QStringLiteral("caldav\nbob\nhttps://dav.example.net")},
+                               {QStringLiteral("id"), id}};
+        };
+        // Two events that cannot be used, then more than either list holds (100 and 50).
+        QJsonObject withoutUid = event(1000);
+        withoutUid.remove(QStringLiteral("uid"));
+        QJsonObject withoutAccount = event(1001);
+        withoutAccount.remove(QStringLiteral("account"));
+        QJsonArray stored{withoutUid, withoutAccount};
+        for (int i = 1; i <= 103; ++i) {
+            stored.append(event(i));
+        }
+        DiskGroup queue(Settings::open(configPath()), QStringLiteral("CalendarQueue"));
+        const QString json = QString::fromUtf8(QJsonDocument(stored).toJson(QJsonDocument::Compact));
+        queue.writeEntry("Pending", json);
+        queue.writeEntry("Sent", json);
+        queue.sync();
+
+        m_sync = makeSync();
+        QCOMPARE(m_sync->pendingCount(), 100);
+        m_sync->onNoteChanged(1, QStringLiteral("changed")); // writes the queue again
+        const auto uids = [&queue](const char *key) {
+            QStringList result;
+            const QJsonArray events = QJsonDocument::fromJson(queue.readEntry(key, QString()).toUtf8()).array();
+            for (const QJsonValue &value : events) {
+                result.append(value.toObject().value(QStringLiteral("uid")).toString());
+            }
+            return result;
+        };
+        // The first ones that can be used are kept, in their order.
+        QStringList expected;
+        for (int i = 1; i <= 100; ++i) {
+            expected.append(QStringLiteral("uid-%1").arg(i));
+        }
+        QCOMPARE(uids("Pending"), expected);
+        QCOMPARE(uids("Sent"), expected.first(50));
     }
 
     void noteResendRespectsTheQueueBound()

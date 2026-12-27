@@ -2,6 +2,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
+#include <QMetaMethod>
+#include <QMetaProperty>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSet>
@@ -145,6 +148,50 @@ private:
     {
         const QSettings config(configPath(), QSettings::IniFormat);
         return config.value(QLatin1String(key), missing()).toString();
+    }
+
+    // The text after "key=" in the file on disk. Not through QSettings, which shares what is not
+    // written yet between the objects of one path, and hides how a value was written.
+    QString writtenText(const QString &key) const
+    {
+        QFile file(configPath());
+        if (file.open(QIODevice::ReadOnly)) {
+            const QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+            for (const QString &line : lines) {
+                if (line.startsWith(key + QLatin1Char('='))) {
+                    return line.mid(key.size() + 1);
+                }
+            }
+        }
+        return missing();
+    }
+
+    // Filled by recordSignal(): the signals in the order they came, and what the file held for
+    // recordedKey at each of them.
+    QString recordedKey;
+    QStringList recordedSignals;
+    QStringList recordedTexts;
+
+    /// Every signal of AppSettings goes to recordSignal().
+    void recordSignalsOf(AppSettings *settings, const QString &key)
+    {
+        recordedKey = key;
+        recordedSignals.clear();
+        recordedTexts.clear();
+        const QMetaMethod slot = metaObject()->method(metaObject()->indexOfSlot("recordSignal()"));
+        const QMetaObject *meta = settings->metaObject();
+        for (int i = meta->methodOffset(); i < meta->methodCount(); ++i) {
+            if (meta->method(i).methodType() == QMetaMethod::Signal) {
+                QVERIFY(connect(settings, meta->method(i), this, slot));
+            }
+        }
+    }
+
+public Q_SLOTS: // not private: Qt Test would run it as a test
+    void recordSignal()
+    {
+        recordedSignals << QString::fromLatin1(sender()->metaObject()->method(senderSignalIndex()).name());
+        recordedTexts << writtenText(recordedKey);
     }
 
 private Q_SLOTS:
@@ -342,6 +389,107 @@ private Q_SLOTS:
         QCOMPARE(sound.count(), 1);
         settings->setProtectWeekendStreak(false);
         QCOMPARE(streak.count(), 1);
+    }
+
+    void everySettingIsStoredUnderItsKeyThenAnnounced_data()
+    {
+        // From the meta-object, so that a new setting is covered without being listed here.
+        QTest::addColumn<int>("index");
+        const QMetaObject &meta = AppSettings::staticMetaObject;
+        for (int i = meta.propertyOffset(); i < meta.propertyCount(); ++i) {
+            // "Start at login" is the entry on disk, not a value in the file.
+            if (meta.property(i).isWritable() && qstrcmp(meta.property(i).name(), "startAtLogin") != 0) {
+                QTest::newRow(meta.property(i).name()) << i;
+            }
+        }
+    }
+
+    void everySettingIsStoredUnderItsKeyThenAnnounced()
+    {
+        QFETCH(int, index);
+        const auto settings = make();
+        const QMetaProperty property = settings->metaObject()->property(index);
+        const QString name = QString::fromLatin1(property.name());
+        const QString key = name.at(0).toUpper() + name.mid(1);
+
+        // A valid value that is not the default, and how the file has it.
+        const QHash<QString, QString> texts{
+            {QStringLiteral("colorScheme"), QStringLiteral("dark")},
+            {QStringLiteral("accentColor"), QStringLiteral("teal")},
+            {QStringLiteral("updateChannel"), QStringLiteral("nightly")},
+        };
+        QVariant value;
+        QString text;
+        switch (property.typeId()) {
+        case QMetaType::Bool:
+            value = !property.read(settings.get()).toBool();
+            text = value.toBool() ? QStringLiteral("true") : QStringLiteral("false");
+            break;
+        case QMetaType::Int:
+            value = 2;
+            text = QStringLiteral("2");
+            break;
+        case QMetaType::QString:
+            text = texts.value(name, QStringLiteral("Some name"));
+            value = text;
+            break;
+        default:
+            QFAIL("a setting of a type this test does not know");
+        }
+        QVERIFY(property.read(settings.get()) != value);
+
+        // Its own signal first, then those of the properties that depend on it.
+        QStringList announced{name + QStringLiteral("Changed")};
+        if (name == QLatin1String("showTrayIcon")) {
+            announced << QStringLiteral("keepRunningInTrayChanged") << QStringLiteral("startHiddenChanged");
+        } else if (name == QLatin1String("closeToTray")) {
+            announced << QStringLiteral("keepRunningInTrayChanged");
+        } else if (name == QLatin1String("startMinimized")) {
+            announced << QStringLiteral("startHiddenChanged");
+        }
+
+        recordSignalsOf(settings.get(), key);
+        QVERIFY(property.write(settings.get(), value));
+        QCOMPARE(property.read(settings.get()), value);
+        QCOMPARE(writtenText(key), text);
+        QCOMPARE(recordedSignals, announced);
+        QCOMPARE(recordedTexts, QStringList(announced.size(), text)); // on disk before the first signal
+
+        // The same value again: nothing is written (the file would come back) nor announced.
+        QVERIFY(QFile::remove(configPath()));
+        QVERIFY(property.write(settings.get(), value));
+        QVERIFY(!QFile::exists(configPath()));
+        QCOMPARE(recordedSignals, announced);
+    }
+
+    void aValueIsMadeValidBeforeItIsCompared()
+    {
+        const auto settings = make();
+        settings->setTrayBadgeStyle(2);
+        settings->setSoundVolume(100);
+        settings->setFocusSoundMode(6);
+        settings->setFocusSoundVolume(0);
+        settings->setColorScheme(QStringLiteral("dark"));
+        settings->setAccentColor(QStringLiteral("teal"));
+        settings->setFocusOnShortcut(QStringLiteral("  Mine On "));
+        settings->setFocusOffShortcut(QStringLiteral("Mine Off\n"));
+        QCOMPARE(writtenText(QStringLiteral("FocusOnShortcut")), QStringLiteral("Mine On"));
+        QCOMPARE(writtenText(QStringLiteral("FocusOffShortcut")), QStringLiteral("Mine Off"));
+
+        // Each of these comes down to the value already set: no write, no signal.
+        recordSignalsOf(settings.get(), QString());
+        QVERIFY(QFile::remove(configPath()));
+        settings->setTrayBadgeStyle(9);
+        settings->setSoundVolume(101);
+        settings->setFocusSoundMode(7);
+        settings->setFocusSoundVolume(-1);
+        settings->setColorScheme(QStringLiteral(" Dark "));
+        settings->setAccentColor(QStringLiteral(" Teal "));
+        settings->setUpdateChannel(QStringLiteral("Nightly")); // compared exactly: "stable"
+        settings->setFocusOnShortcut(QStringLiteral("Mine On "));
+        settings->setFocusOffShortcut(QStringLiteral(" Mine Off"));
+        QCOMPARE(recordedSignals, QStringList());
+        QVERIFY(!QFile::exists(configPath()));
     }
 
     void keepRunningInTrayNeedsTheIconTheOptionAndATray()

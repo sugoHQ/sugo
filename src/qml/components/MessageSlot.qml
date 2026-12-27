@@ -18,7 +18,6 @@ Item {
     /// The lines of text the slot has room for.
     property int lines: 2
     default property alias actions: banner.actions
-    readonly property alias banner: banner
 
     // The text and tone are kept while the banner fades out, so it does not go blank or change
     // colour on its way out.

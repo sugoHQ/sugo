@@ -38,6 +38,17 @@ QAction *actionNamed(const QMenu *menu, const QString &text)
     }
     return nullptr;
 }
+
+/// The texts of a menu's entries in order, "-" for a separator.
+QStringList entries(const QMenu *menu)
+{
+    QStringList texts;
+    const QList<QAction *> actions = menu->actions();
+    for (const QAction *action : actions) {
+        texts.append(action->isSeparator() ? QStringLiteral("-") : action->text());
+    }
+    return texts;
+}
 } // namespace
 
 /// The Dock icon's badge, menu and hiding, through a fake Dock.
@@ -182,6 +193,14 @@ private Q_SLOTS:
         settings->setHideDockIcon(false);
         QVERIFY(!dock->iconHidden());
         QCOMPARE(hiddenCalls, (QList<bool>{true, false, true, false, true, false, true, false}));
+    }
+
+    void menuListsItsEntriesInOrder()
+    {
+        // As installed in the Dock, before it is ever opened.
+        QCOMPARE(entries(dock->menu()),
+                 (QStringList{QStringLiteral("Start"), QStringLiteral("Stop"), QStringLiteral("Skip"),
+                              QStringLiteral("Add Time"), QStringLiteral("-"), QStringLiteral("Timer")}));
     }
 
     void menuControlsTheTimer()

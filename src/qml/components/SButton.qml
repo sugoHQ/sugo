@@ -14,7 +14,6 @@ QQC2.AbstractButton {
     property string kind: "secondary"
     /// A LineIcon name.
     property string iconName
-    property bool large: false
     property bool iconOnly: false
     property string toolTipText: iconOnly ? text : ""
     /// Turns red when hovered (delete).
@@ -42,11 +41,11 @@ QQC2.AbstractButton {
 
     hoverEnabled: true
     focusPolicy: Qt.TabFocus
-    implicitHeight: large ? Theme.controlHeightLg : Theme.controlHeight
+    implicitHeight: Theme.controlHeight
     implicitWidth: Math.max(implicitHeight, row.implicitWidth + leftPadding + rightPadding + (iconOnly ? 0 : labelsExtraWidth))
-    leftPadding: iconOnly ? 0 : (large ? Theme.spaceXl : Theme.spaceLg)
+    leftPadding: iconOnly ? 0 : Theme.spaceLg
     rightPadding: leftPadding
-    font.pixelSize: large ? Theme.fontTitle : Theme.fontBody
+    font.pixelSize: Theme.fontBody
     font.weight: isPrimary ? Font.DemiBold : Font.Medium
     Accessible.name: text
 
@@ -103,7 +102,7 @@ QQC2.AbstractButton {
                 visible: button.iconName.length > 0
                 name: button.iconName
                 color: button.contentColor
-                size: button.large ? Theme.icon : Theme.iconSm
+                size: Theme.iconSm
             }
             Text {
                 visible: !button.iconOnly && button.text.length > 0

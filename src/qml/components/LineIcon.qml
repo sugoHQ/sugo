@@ -12,7 +12,7 @@ Item {
     property color color: Theme.foreground
     property real size: Theme.icon
     /// Fills the outline instead of stroking it (play, stop).
-    readonly property bool filled: name === "play" || name === "stop" || name === "dot"
+    readonly property bool filled: name === "play" || name === "stop"
 
     implicitWidth: size
     implicitHeight: size
@@ -20,7 +20,6 @@ Item {
     // artwork-begin
     readonly property var paths: ({
         "timer": "M2.5 9a5.5 5.5 0 1 0 11 0a5.5 5.5 0 1 0 -11 0M8 6v3l2 1.2M6.5 1.5h3",
-        "list": "M3 4h10M3 8h10M3 12h6",
         "stats": "M3 13.5V8.5M8 13.5V3M13 13.5V6",
         "settings": "M5.8 8a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4 -1.4M11.2 4.8l1.4 -1.4",
         "info": "M2 8a6 6 0 1 0 12 0a6 6 0 1 0 -12 0M8 7.3v3.7M8 5v0.01",
@@ -32,7 +31,6 @@ Item {
         "chevron-down": "M4.5 6.5l3.5 3.5l3.5 -3.5",
         "chevron-right": "M6.5 4.5l3.5 3.5l-3.5 3.5",
         "chevron-left": "M9.5 4.5l-3.5 3.5l3.5 3.5",
-        "menu": "M2.5 4h11M2.5 8h11M2.5 12h11",
         "plus": "M8 3v10M3 8h10",
         "close": "M4 4l8 8M12 4l-8 8",
         "minimize": "M3.5 8.5h9",
@@ -50,10 +48,7 @@ Item {
         "repeat": "M2.5 7.5v-1a2 2 0 0 1 2 -2h8.5M11 2.5l2 2l-2 2M13.5 8.5v1a2 2 0 0 1 -2 2h-8.5M5 13.5l-2 -2l2 -2",
         "bell": "M3.5 11.5h9l-1.3 -1.8v-3.2a3.2 3.2 0 0 0 -6.4 0v3.2zM6.5 13.5h3",
         "bell-off":"M4 11.5h8.5l-1.3 -1.8v-3.2a3.2 3.2 0 0 0 -5.2 -2.5M4.8 6.5v3.2l-1.3 1.8M6.5 13.5h3M2 2l12 12",
-        "heart": "M8 13.5s-5.5 -3.2 -5.5 -7a3 3 0 0 1 5.5 -1.7a3 3 0 0 1 5.5 1.7c0 3.8 -5.5 7 -5.5 7z",
-        "sparkle": "M8 1.5l1.6 4.9l4.9 1.6l-4.9 1.6l-1.6 4.9l-1.6 -4.9l-4.9 -1.6l4.9 -1.6z",
         "external": "M9 2.5h4.5v4.5M13.5 2.5l-6 6M11.5 9.5v4h-9v-9h4",
-        "dot": "M5 8a3 3 0 1 0 6 0a3 3 0 1 0 -6 0",
         "save": "M2.5 2.5h9.5l1.5 1.5v9.5h-11zM5 2.5v4h6v-4zM5 9.5h6v4h-6z",
     })
 

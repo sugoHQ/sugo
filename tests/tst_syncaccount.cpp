@@ -123,6 +123,17 @@ class SyncAccountTest : public QObject
                                   SyncCrypto::verificationCode(c.account->publicKey(), b.account->publicKey()), 5000);
     }
 
+    /// Signed out for good: no key, token or setting of the account in any store.
+    static void verifyNothingIsLeft(const Client &c)
+    {
+        QCOMPARE(c.account->phase(), SyncAccount::Phase::SignedOut);
+        QVERIFY(c.store.secrets->isEmpty());
+        QVERIFY(c.secrets->values().isEmpty());
+        QVERIFY(c.secrets->refreshToken().isEmpty());
+        QVERIFY(!c.hasSyncGroup());
+        QVERIFY(!c.account->newRecoveryCodeUnsettled());
+    }
+
     /// When `on` last saw the device of `of`, by the list it holds (invalid if it is not there).
     static QDateTime lastSeen(const Client &on, const Client &of)
     {
@@ -891,6 +902,8 @@ private Q_SLOTS:
         QCOMPARE(server->accounts.value(kUser).readyVerifier, verifier);
         // Checked once, then never asked again: it changes only when the account starts over.
         QTRY_COMPARE(server->count("GET", "/v1/key/verifier"), 1);
+        // The server logs the request before A has read the answer: restart only once A has stored it.
+        QTRY_VERIFY(a.settings->value(QStringLiteral("Sync/ReadyVerifierChecked")).toBool());
         QCOMPARE(server->count("PUT", "/v1/key/verifier"), 0);
         restart(a);
         QTest::qWait(50);
@@ -1559,6 +1572,162 @@ private Q_SLOTS:
         QCOMPARE(restarted.first().first().toString(), pendingCode);
         QCOMPARE(c.item().value(QLatin1String("recoveryCode")).toString(), pendingCode);
         QVERIFY(!c.item().contains(QLatin1String("pendingRecoveryCode")));
+    }
+
+    void signOutDuringTheKeyringPromptOfTheRegeneration_data()
+    {
+        QTest::addColumn<bool>("finished");
+        QTest::newRow("signed out before the prompt closes") << true;
+        QTest::newRow("sign-out still under way when the prompt closes") << false;
+    }
+    void signOutDuringTheKeyringPromptOfTheRegeneration()
+    {
+        QFETCH(bool, finished);
+        Client c(*server);
+        signIn(c, SyncAccount::Phase::Ready);
+        QTRY_VERIFY(c.account->recoveryCodeShowable());
+        const QByteArray recovery = server->accounts.value(kUser).recovery;
+        const int puts = server->count("PUT", "/v1/recovery");
+        QSignalSpy out(c.account.get(), &SyncAccount::signedOut);
+        QSignalSpy created(c.account.get(), &SyncAccount::recoveryCodeCreated);
+        QSignalSpy keyringFailed(c.account.get(), &SyncAccount::keyringWriteFailed);
+        c.store.duringPrompt = [&]() {
+            QVERIFY(!c.account->newRecoveryCodeUnsettled()); // not sent yet: nothing to lose
+            c.account->signOut();
+            QVERIFY(!finished || out.wait(5000));
+        };
+        c.account->regenerateRecoveryCode();
+        QVERIFY(!c.store.duringPrompt);
+        QTRY_COMPARE_WITH_TIMEOUT(out.size(), 1, 5000);
+
+        verifyNothingIsLeft(c);
+        QTest::qWait(30 * kUnitMs);
+        QCOMPARE(server->count("PUT", "/v1/recovery"), puts);
+        QCOMPARE(server->accounts.value(kUser).recovery, recovery);
+        QCOMPARE(created.size(), 0);
+        QCOMPARE(keyringFailed.size(), 0);
+    }
+
+    void signOutDuringTheKeyringPromptOfARefusedCode()
+    {
+        Client c(*server);
+        signIn(c, SyncAccount::Phase::Ready);
+        QTRY_VERIFY(c.account->recoveryCodeShowable());
+        server->device(c.account->deviceId())->ready = false; // key_exists: refused for good
+        bool prompted = false;
+        c.account->regenerateRecoveryCode();
+        c.store.duringPrompt = [&]() { // the removal of the pending code
+            prompted = true;
+            c.account->signOutLocally();
+        };
+        QTRY_VERIFY(prompted);
+        verifyNothingIsLeft(c);
+    }
+
+    void acceptedCodeIsNotLostToASignOutDuringTheKeyringPrompt()
+    {
+        Client c(*server);
+        signIn(c, SyncAccount::Phase::Ready);
+        QTRY_VERIFY(c.account->recoveryCodeShowable());
+        QSignalSpy created(c.account.get(), &SyncAccount::recoveryCodeCreated);
+        QSignalSpy keyringFailed(c.account.get(), &SyncAccount::keyringWriteFailed);
+        bool unsettled = false;
+        c.account->regenerateRecoveryCode();
+        c.store.duringPrompt = [&]() { // the server holds the new copy, and nobody has seen its code
+            unsettled = c.account->newRecoveryCodeUnsettled();
+            c.account->signOutLocally(); // disconnected on the site: nothing can hold this one back
+        };
+        QVERIFY(created.wait(5000));
+        QVERIFY(unsettled); // the user's own sign-out waits for the code
+        const auto code = SyncCrypto::parseRecoveryCode(created.first().first().toString());
+        QVERIFY(code);
+        QVERIFY(SyncCrypto::openWithRecovery(server->accounts.value(kUser).recovery, *code));
+        QCOMPARE(keyringFailed.size(), 0);
+        verifyNothingIsLeft(c);
+    }
+
+    void signOutDuringTheKeyringPromptOfANewKey_data() { signOutDuringTheKeyringPromptOfTheRegeneration_data(); }
+    void signOutDuringTheKeyringPromptOfANewKey()
+    {
+        QFETCH(bool, finished);
+        Client c(*server);
+        bool prompted = false;
+        QSignalSpy out(c.account.get(), &SyncAccount::signedOut);
+        server->onRequest = [&](const FakeSyncServer::Request &req) {
+            if (req.method == "GET" && req.path == "/v1/recovery") { // the last question before K is made
+                c.store.duringPrompt = [&]() {
+                    prompted = true;
+                    c.account->signOut();
+                    QVERIFY(!finished || out.wait(5000));
+                };
+            }
+        };
+        c.account->startSignIn(QStringLiteral("Desk"));
+        const QString code = waitForCode(c);
+        QVERIFY(server->approve(code, kUser).startsWith(QLatin1String("dev_")));
+        QTRY_VERIFY_WITH_TIMEOUT(prompted, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(out.size(), 1, 5000);
+        server->onRequest = nullptr; // it holds this function's locals
+        verifyNothingIsLeft(c);
+        // A copy sent now would lock the account behind a recovery code nobody has seen.
+        QTest::qWait(30 * kUnitMs);
+        QCOMPARE(server->count("PUT", "/v1/recovery"), 0);
+    }
+
+    void signOutDuringTheKeyringPromptOfAReceivedKey_data()
+    {
+        QTest::addColumn<bool>("withRecoveryCode");
+        QTest::newRow("from another device") << false;
+        QTest::newRow("with the recovery code") << true;
+    }
+    void signOutDuringTheKeyringPromptOfAReceivedKey()
+    {
+        QFETCH(bool, withRecoveryCode);
+        Client a(*server);
+        Client b(*server);
+        QString code;
+        twoDevices(a, b, &code);
+        QTRY_VERIFY(a.account->recoveryCodeShowable()); // A asks nothing more
+        const int verifiers = server->count("GET", "/v1/key/verifier");
+        QSignalSpy keyringFailed(b.account.get(), &SyncAccount::keyringWriteFailed);
+        bool prompted = false;
+        b.store.duringPrompt = [&]() {
+            prompted = true;
+            b.account->signOutLocally();
+        };
+        if (withRecoveryCode) {
+            b.account->useRecoveryCode(code);
+        } else {
+            QSignalSpy asked(a.account.get(), &SyncAccount::approvalRequested);
+            a.account->refreshDevices();
+            QVERIFY(asked.wait(5000));
+            QVERIFY(b.account->confirmVerificationCode(b.account->verificationCode()));
+            a.account->approveDevice(b.account->deviceId());
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(prompted, 5000);
+        verifyNothingIsLeft(b);
+        QTest::qWait(30 * kUnitMs);
+        QCOMPARE(server->count("GET", "/v1/key/verifier"), verifiers);
+        QCOMPARE(keyringFailed.size(), 0);
+    }
+
+    void signOutDuringTheKeyringPromptOfATokenRenewal()
+    {
+        Client c(*server);
+        signIn(c, SyncAccount::Phase::Ready);
+        QTRY_VERIFY(c.account->recoveryCodeShowable());
+        QSignalSpy notSaved(c.api.get(), &SyncApi::tokenNotSaved);
+        bool prompted = false;
+        c.store.duringPrompt = [&]() {
+            prompted = true;
+            c.account->signOutLocally();
+        };
+        c.api->dropAccessToken();
+        c.account->refreshDevices();
+        QTRY_VERIFY_WITH_TIMEOUT(prompted, 5000);
+        verifyNothingIsLeft(c);
+        QVERIFY(!c.api->hasAccessToken());
+        QCOMPARE(notSaved.size(), 0);
     }
 };
 

@@ -41,6 +41,17 @@ QAction *actionNamed(const QMenu *menu, const QString &text)
     return nullptr;
 }
 
+/// The texts of a menu's entries in order, "-" for a separator.
+QStringList entries(const QMenu *menu)
+{
+    QStringList texts;
+    const QList<QAction *> actions = menu->actions();
+    for (const QAction *action : actions) {
+        texts.append(action->isSeparator() ? QStringLiteral("-") : action->text());
+    }
+    return texts;
+}
+
 QImage picture(const QSystemTrayIcon *icon)
 {
     return icon->icon().pixmap(64, 64).toImage();
@@ -132,6 +143,41 @@ private Q_SLOTS:
         engine->pause();
         QVERIFY(tray->icon()->toolTip().contains(QStringLiteral("paused")));
         QVERIFY(picture(tray->icon()) != spiral);
+    }
+
+    void iconShownAgainSaysTheSame()
+    {
+        // Hidden and shown again the icon is a new one: it gets the picture, the tooltip and the
+        // status line of the phase under way at once, not at the next change.
+        engine->start();
+        clock.advanceSeconds(60);
+        engine->refresh();
+        const QImage running = picture(tray->icon());
+        const QString toolTip = tray->icon()->toolTip();
+        QVERIFY(!running.isNull());
+        QVERIFY(toolTip.contains(QStringLiteral("left")));
+
+        settings->setShowTrayIcon(false);
+        settings->setShowTrayIcon(true);
+        QVERIFY(tray->icon());
+        QCOMPARE(picture(tray->icon()), running);
+        QCOMPARE(tray->icon()->toolTip(), toolTip);
+        QCOMPARE(menu()->actions().first()->text(), QStringLiteral("Work · 24:00 · Pomodoro"));
+        QVERIFY(actionNamed(menu(), QStringLiteral("Pause")));
+        QVERIFY(actionNamed(menu(), QStringLiteral("Stop"))->isVisible());
+    }
+
+    void menuListsItsEntriesInOrder()
+    {
+        // Before the menu is ever opened: the desktop reads it as soon as the icon is there.
+        QCOMPARE(entries(menu()),
+                 (QStringList{QStringLiteral("Work · 25:00 · Pomodoro"), QStringLiteral("-"), QStringLiteral("Start"),
+                              QStringLiteral("Stop"), QStringLiteral("Skip"), QStringLiteral("Add Time"), QStringLiteral("-"),
+                              QStringLiteral("Timer"), QStringLiteral("-"), QStringLiteral("Statistics"),
+                              QStringLiteral("Settings"), QStringLiteral("-"), QStringLiteral("Show Window"),
+                              QStringLiteral("Quit")}));
+        QCOMPARE(entries(actionNamed(menu(), QStringLiteral("Add Time"))->menu()),
+                 (QStringList{QStringLiteral("2 Minutes"), QStringLiteral("5 Minutes"), QStringLiteral("10 Minutes")}));
     }
 
     void menuControlsTheTimer()

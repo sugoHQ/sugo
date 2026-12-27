@@ -105,7 +105,8 @@ private:
     QPointer<FocusSoundOutput> m_output; ///< The current player, starting or running; null when stopped.
     std::optional<Backend> m_forcedBackend;
     QStringList m_unusablePlayers; ///< Player programs that cannot play here (see chooseBackend()).
-    int m_restarts = 0;           ///< Players restarted after a failure since the sound was last off.
+    int m_restarts = 0;           ///< Players restarted after a failure since the sound was last off or a preview ended.
+    QTimer m_restartTimer;       ///< Waiting to restart a player that failed.
     QTimer m_feedTimer;
     QTimer m_previewTimer;
     QTimer m_stopTimer;          ///< Kills the player once the faded-out audio has been played.
