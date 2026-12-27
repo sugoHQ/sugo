@@ -91,12 +91,15 @@ public:
      * unsaved (the server already spent the old one), so it is used and written next time.
      *
      * The keyring's prompt runs an event loop, so clear() may come during the write (a sign-out):
-     * then the item is removed again, no value comes back, and the write counts as failed.
+     * then the item is removed again, no value comes back, and the write counts as failed. A token
+     * renewal may come too: its own write is refused, and its token, newer than the one being
+     * written, stays unsaved whether this write works or not, for the next one to include.
      */
     bool update(const std::function<void(Values &)> &change);
     /// update() of the refresh token alone.
     bool setRefreshToken(const QString &token);
-    /// Replaces every value (a new sign-in).
+    /// Replaces every value (a new sign-in). Once written, no earlier refresh token is left, not
+    /// even one renewed during the write.
     bool replace(Values values);
 
     /// Removes the item (write of an empty secret) and forgets every value, even if the write fails.

@@ -251,6 +251,81 @@ private Q_SLOTS:
         QVERIFY(secrets.replace(sample()));
         QVERIFY(!store.secrets->isEmpty());
     }
+
+    void tokenRenewedDuringAWriteStays_data()
+    {
+        QTest::addColumn<bool>("unsavedBefore");
+        QTest::addColumn<bool>("accepted");
+        QTest::newRow("the prompt is accepted") << false << true;
+        QTest::newRow("the prompt is dismissed") << false << false;
+        QTest::newRow("an older token was unsaved, the prompt is accepted") << true << true;
+        QTest::newRow("an older token was unsaved, the prompt is dismissed") << true << false;
+    }
+    void tokenRenewedDuringAWriteStays()
+    {
+        QFETCH(bool, unsavedBefore);
+        QFETCH(bool, accepted);
+        FakeSecretStore store;
+        SyncSecrets secrets(&store);
+        QVERIFY(secrets.replace(sample()));
+        if (unsavedBefore) {
+            store.failNextWrite = true;
+            QVERIFY(!secrets.setRefreshToken(QStringLiteral("rt_two")));
+        }
+
+        const SecretBytes code = SyncCrypto::newRecoveryCode();
+        bool saved = true;
+        store.duringPrompt = [&]() {
+            saved = secrets.setRefreshToken(QStringLiteral("rt_new")); // refused: a prompt is open
+            store.failNextWrite = !accepted;
+        };
+        const qsizetype writes = store.log->size();
+        QCOMPARE(secrets.update([&](SyncSecrets::Values &v) { v.recoveryCode = code.copy(); }), accepted);
+        QVERIFY(!saved);
+        QCOMPARE(store.log->size(), writes + 2); // the two writes asked for, none added
+        QCOMPARE(secrets.values().recoveryCode == code, accepted);
+        // The server has spent the older ones.
+        QCOMPARE(secrets.refreshToken(), QStringLiteral("rt_new"));
+        QVERIFY(secrets.hasUnsavedRefreshToken());
+
+        // The next write that works includes it.
+        QVERIFY(secrets.update([](SyncSecrets::Values &) {}));
+        QCOMPARE(stored(store).value(QLatin1String("refreshToken")).toString(), QStringLiteral("rt_new"));
+        QCOMPARE(secrets.refreshToken(), QStringLiteral("rt_new"));
+        QVERIFY(!secrets.hasUnsavedRefreshToken());
+    }
+
+    void newSignInDropsATokenOfTheOldAccount()
+    {
+        FakeSecretStore store;
+        SyncSecrets secrets(&store);
+        QVERIFY(secrets.replace(sample()));
+        store.duringPrompt = [&]() { QVERIFY(!secrets.setRefreshToken(QStringLiteral("rt_old_account"))); };
+        SyncSecrets::Values next;
+        next.deviceKey = SyncCrypto::generateKeyPair().secretKey;
+        QVERIFY(secrets.replace(std::move(next)));
+        QVERIFY(!store.duringPrompt);
+        QVERIFY(!secrets.hasUnsavedRefreshToken());
+        QVERIFY(secrets.refreshToken().isEmpty());
+        QVERIFY(secrets.update([](SyncSecrets::Values &) {}));
+        QVERIFY(!stored(store).contains(QLatin1String("refreshToken")));
+    }
+
+    void clearDuringAWriteDropsARenewedToken()
+    {
+        FakeSecretStore store;
+        SyncSecrets secrets(&store);
+        QVERIFY(secrets.replace(sample()));
+        store.duringPrompt = [&]() {
+            QVERIFY(!secrets.setRefreshToken(QStringLiteral("rt_new")));
+            QVERIFY(!secrets.clear());
+        };
+        QVERIFY(!secrets.update([](SyncSecrets::Values &v) { v.recoveryCode = SecretBytes(); }));
+        QVERIFY(store.secrets->isEmpty());
+        QVERIFY(secrets.values().isEmpty());
+        QVERIFY(secrets.refreshToken().isEmpty());
+        QVERIFY(!secrets.hasUnsavedRefreshToken());
+    }
 };
 
 QTEST_GUILESS_MAIN(SyncSecretsTest)
