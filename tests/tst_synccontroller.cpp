@@ -314,7 +314,8 @@ private Q_SLOTS:
         a.build(*server);
         QSignalSpy messages(a.sync.get(), &SyncController::message);
         QTRY_COMPARE(a.sync->errorKind(), SyncController::KeyMismatch);
-        QCOMPARE(a.sync->state(), SyncController::Error);
+        // The first download may still run then: the state is Syncing until it ends.
+        QTRY_COMPARE(a.sync->state(), SyncController::Error);
         QCOMPARE(a.sync->statusText(),
                  QStringLiteral("Your devices disagree about the Sugo Sync key, so no new device can be added. Start over on sugo.stream."));
         QVERIFY(a.sync->errorTexts().contains(a.sync->statusText()));
@@ -323,9 +324,10 @@ private Q_SLOTS:
         // The timers still sync, and the warning outlasts a sync that worked.
         a.model->create({{QStringLiteral("name"), QStringLiteral("Still syncing")}});
         QTRY_VERIFY(remoteNames(a).contains(QStringLiteral("Still syncing")));
-        QTest::qWait(50);
+        // The server holds the upload before its answer is read here, which clears Dirty.
+        QTRY_VERIFY(!a.settings->contains(QStringLiteral("Sync/Dirty")));
+        QTRY_COMPARE(a.sync->state(), SyncController::Error);
         QCOMPARE(a.sync->errorKind(), SyncController::KeyMismatch);
-        QCOMPARE(a.sync->state(), SyncController::Error);
     }
 
     void plusRequiredKeepsTheTimersSyncing()
