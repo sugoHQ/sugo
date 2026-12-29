@@ -119,12 +119,17 @@ bool SyncSecrets::setRefreshToken(const QString &token)
 bool SyncSecrets::replace(Values values)
 {
     m_unsavedRefreshToken.clear();
-    return write(std::move(values));
+    if (!write(std::move(values))) {
+        return false;
+    }
+    m_unsavedRefreshToken.clear(); // one renewed during the write belongs to the values replaced
+    return true;
 }
 
 bool SyncSecrets::write(Values values)
 {
     const quint64 clears = m_clears;
+    const QString unsavedBefore = m_unsavedRefreshToken;
     QByteArray json = toJson(values);
     const bool ok = m_store->write(itemKey(), QString::fromUtf8(json));
     wipe(json);
@@ -134,10 +139,15 @@ bool SyncSecrets::write(Values values)
         m_store->write(itemKey(), QString());
         return false;
     }
+    // Renewed while the keyring showed its prompt, and kept as unsaved by the write refused then:
+    // newer than the token of this write, which the server has spent.
+    const bool renewed = m_unsavedRefreshToken != unsavedBefore;
     if (ok) {
         m_values = std::move(values);
-        m_unsavedRefreshToken.clear();
-    } else if (values.refreshToken != m_values.refreshToken) {
+        if (!renewed) {
+            m_unsavedRefreshToken.clear();
+        }
+    } else if (!renewed && values.refreshToken != m_values.refreshToken) {
         // The server has spent the old token: the new one must not be lost with the write.
         m_unsavedRefreshToken = values.refreshToken;
     }

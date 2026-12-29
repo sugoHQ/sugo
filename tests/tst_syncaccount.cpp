@@ -1729,6 +1729,37 @@ private Q_SLOTS:
         QVERIFY(!c.api->hasAccessToken());
         QCOMPARE(notSaved.size(), 0);
     }
+
+    void tokenRenewedDuringTheKeyringPromptOfANewCode()
+    {
+        Client c(*server);
+        signIn(c, SyncAccount::Phase::Ready);
+        QTRY_VERIFY(c.account->recoveryCodeShowable());
+        QSignalSpy notSaved(c.api.get(), &SyncApi::tokenNotSaved);
+        QSignalSpy signedOut(c.account.get(), &SyncAccount::signedOutRemotely);
+        QSignalSpy created(c.account.get(), &SyncAccount::recoveryCodeCreated);
+        c.store.duringPrompt = [&]() { // the renewal is answered while the user reads the prompt
+            c.api->dropAccessToken();
+            c.account->refreshDevices();
+            QVERIFY(notSaved.wait(5000));
+        };
+        c.account->regenerateRecoveryCode();
+        QCOMPARE(notSaved.size(), 1);
+        QVERIFY(server->refreshTokens.contains(c.secrets->refreshToken())); // not the spent one
+        // Saving the accepted code is the next write: the token goes with it.
+        QTRY_COMPARE_WITH_TIMEOUT(created.size(), 1, 5000);
+        QVERIFY(!c.secrets->hasUnsavedRefreshToken());
+        QVERIFY(server->refreshTokens.contains(c.item().value(QLatin1String("refreshToken")).toString()));
+
+        // The next renewal, outside the server's grace for a spent token.
+        const int renewals = server->count("POST", "/v1/auth/token");
+        c.api->dropAccessToken();
+        c.account->refreshDevices();
+        QTRY_VERIFY_WITH_TIMEOUT(server->count("POST", "/v1/auth/token") > renewals, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(c.api->hasAccessToken() || !signedOut.isEmpty(), 5000);
+        QCOMPARE(signedOut.size(), 0);
+        QCOMPARE(c.account->phase(), SyncAccount::Phase::Ready);
+    }
 };
 
 QTEST_GUILESS_MAIN(SyncAccountTest)
